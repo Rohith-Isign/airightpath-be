@@ -70,6 +70,8 @@ public interface JobApplicationForCandidateRepository extends JpaRepository<JobA
     List<JobApplicationForCandidate> findByJobPrefixAndEmail(@Param("jobPrefix") String jobPrefix, @Param("email") String email);
 
     
+    boolean existsByJobPost_JobPrefixAndUser_Email(String jobPrefix, String email);
+
     Optional<JobApplicationForCandidate> findByJobPost_JobPrefixAndUser_Email(String jobPrefix, String email);
 
 }
