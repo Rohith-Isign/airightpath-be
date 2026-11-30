@@ -569,6 +569,11 @@ public class InterviewEvaluationService {
                 exceptions"), never just "lacked depth". A full-marks answer has an empty "missed"; a skipped or
                 unanswered one has an empty "gotRight" and "missed" says it was not answered. Explain the rating the
                 answer was given at the time; if you disagree with it, say so in "missed".
+                The reader of "answerNotes" is a recruiter with no technical background. Write one or two short, plain
+                sentences: say exactly what was wrong or left out, and what that means in practice ("Misspelled
+                'transition' as 'transcation', so the colour would change suddenly instead of smoothly"; "Typed 'salse'
+                instead of 'Sales', so the search would find no employees"). Never call code correct in "gotRight" if it
+                would not work as written: say which part was right ("The structure of the query was right").
                 IMPORTANT: "improvementPlan" says where and how the candidate can improve, as 3 to 6 concrete steps,
                 most important first. Each names the skill or area, the gap this interview showed (cite the question
                 where there is one, e.g. "Q7: could not explain overfitting beyond the definition"), and an action
