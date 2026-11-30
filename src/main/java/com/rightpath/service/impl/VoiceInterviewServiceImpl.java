@@ -610,6 +610,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             log.warn("Interview {}: an answer arrived with no transcript and no code", scheduleId);
         }
         
+        // Waited for here, outside the transaction, so no database connection is held while it runs.
+        if (!skipped && sharedState != null) {
+            com.rightpath.service.AudioTranscriptionService.awaitLanguageChecks(
+                    sharedState, scheduleId, java.time.Duration.ofSeconds(8));
+        }
+
         // --- Phase 1: Save candidate answer (same as before) ---
         CandidateInterviewSchedule schedule = transactionTemplate.execute(status -> {
             CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId)

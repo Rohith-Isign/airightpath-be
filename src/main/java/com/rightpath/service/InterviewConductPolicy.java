@@ -390,7 +390,13 @@ public class InterviewConductPolicy {
                 - [SCORE:n] — your honest 0-10 rating of the answer you have just heard, where 0 is no usable answer and \
                 10 is a complete, correct one. Rate what was said, not how fluently it was said. Include it on every \
                 reply except the very first question and any turn the candidate skipped. It steers how hard the next \
-                question is, so marking generously makes the interview easier than the candidate needs.
+                question is, so marking generously makes the interview easier than the candidate needs. Be accurate in \
+                both directions: start from 10 and take marks off only for something wrong or missing that you can \
+                name. A spelling slip in written code or a typed value (a misspelled keyword, property or text, such \
+                as "transcation" for "transition"), where the approach and structure are right, costs at most 2 marks \
+                in total: rate it 8 if that is the only fault, even though the code would not run exactly as written. \
+                Wrong logic, a wrong or missing statement, or a solution to only part of the task costs more. In a \
+                spoken answer, never take marks for grammar, accent or a word the speech recognizer plainly misheard.
                 - [TOPIC:name] — the evaluation category this question belongs to, copied exactly from the category list \
                 above. Required on every new question. Leave it off a follow-up or a rephrase, which stay on the topic \
                 already open.

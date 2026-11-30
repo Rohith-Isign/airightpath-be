@@ -30,6 +30,21 @@ class SilenceIsNotALanguageTest {
     }
 
     @Test
+    void anAnswerIsNotJudgedWhileItsLanguageCheckIsStillRunning() throws Exception {
+        var state = new com.rightpath.service.state.InMemorySharedStateStore();
+        var ttl = java.time.Duration.ofMinutes(1);
+        state.increment(AudioTranscriptionService.languageStartedKey(1L, "0"), ttl);
+
+        var waiting = java.util.concurrent.CompletableFuture.runAsync(() -> AudioTranscriptionService
+                .awaitLanguageChecks(state, 1L, java.time.Duration.ofSeconds(10)));
+        Thread.sleep(300);
+        assertFalse(waiting.isDone());
+
+        state.increment(AudioTranscriptionService.languageFinishedKey(1L, "0"), ttl);
+        waiting.get(2, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test
     void foreignTextStillNeedsTheTranscriptToHaveWords() {
         // The check that flags Telugu is unchanged; it is only no longer reached for an empty chunk.
         assertTrue(AudioTranscriptionService.looksForeign("telugu", "నా పేరు ప్రవీణ్ నేను ఇంజనీర్"));

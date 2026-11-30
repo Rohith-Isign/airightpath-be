@@ -402,6 +402,8 @@ public class OpenAiStreamingService {
         String prompt = "A speech recognizer listened to part of a spoken job-interview answer.\n"
                 + "Left to choose the language, it decided it was " + language + " and wrote:\n<<<" + nativeText + ">>>\n"
                 + "Told the speech was English, it wrote:\n<<<" + (englishText == null ? "" : englishText) + ">>>\n\n"
+                + "The second text may be a fluent translation the recognizer made itself, so its being good English "
+                + "proves nothing; judge from the words of the first text.\n"
                 + "Indian-accented English is often mistaken for an Indian language and written phonetically in that "
                 + "language's script: English words, in English word order, spelled in " + language + " letters. "
                 + "Was the speaker really speaking " + language + " (its own grammar and words, perhaps with a few "

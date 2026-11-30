@@ -72,6 +72,43 @@ public class AudioTranscriptionService {
                 return thread;
             });
 
+    /** Language checks begun and ended for one answer, so the answer is not judged while one is still running. */
+    static String languageStartedKey(Long scheduleId, String generation) {
+        return "lang-started:" + scheduleId + ":" + generation;
+    }
+
+    static String languageFinishedKey(Long scheduleId, String generation) {
+        return "lang-finished:" + scheduleId + ":" + generation;
+    }
+
+    /**
+     * Waits, up to {@code limit}, for the language checks of the answer in hand to finish. They run apart from
+     * transcription, so an answer could be processed before its check had: the late result was then discarded, and
+     * an answer given in Telugu was scored as English with no alert.
+     */
+    public static void awaitLanguageChecks(SharedStateStore state, Long scheduleId, Duration limit) {
+        String generation = state.get(languageGenerationKey(scheduleId)).orElse("0");
+        long deadline = System.nanoTime() + limit.toNanos();
+        while (count(state, languageFinishedKey(scheduleId, generation))
+                < count(state, languageStartedKey(scheduleId, generation))) {
+            if (System.nanoTime() >= deadline) {
+                log.warn("Interview {}: the language check had not finished after {}; judging the answer without it",
+                        scheduleId, limit);
+                return;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static long count(SharedStateStore state, String key) {
+        return state.get(key).map(Long::parseLong).orElse(0L);
+    }
+
     /** Set once the candidate has been warned during the answer being recorded, so the warning is not repeated. */
     public static String languageWarnedKey(Long scheduleId) {
         return "lang-warned:" + scheduleId;
@@ -132,6 +169,8 @@ public class AudioTranscriptionService {
             return;
         }
         sharedState.increment(languageTotalKey(scheduleId), LAST_PUBLISHED_TTL);
+        // One line per chunk: without it, "no alert" cannot be told apart from "heard as English".
+        log.info("Language check for chunk {} of schedule {}: heard as {}", chunkIndex, scheduleId, language.get()[0]);
         if (!looksForeign(language.get()[0], language.get()[1])) {
             return;
         }
@@ -176,6 +215,7 @@ public class AudioTranscriptionService {
                 // Counted only once this chunk's own transcript is known, and only when it held real words. On
                 // silence or a muted microphone the unpinned check invents a sentence, often in Telugu or Hindi
                 // script, and a candidate in a silent room was told they had not answered in English.
+                sharedState.increment(languageStartedKey(scheduleId, generation), LAST_PUBLISHED_TTL);
                 java.util.concurrent.CompletableFuture
                         .supplyAsync(() -> openAiStreamingService.detectLanguage(audioData, filename), LANGUAGE_CHECKS)
                         // On the language-check threads, never the transcription one: the count below may ask the
@@ -192,7 +232,9 @@ public class AudioTranscriptionService {
                         .exceptionally(e -> {
                             log.debug("No language check for chunk {} of schedule {}", chunkIndex, scheduleId, e);
                             return null;
-                        });
+                        })
+                        .whenComplete((done, e) -> sharedState.increment(
+                                languageFinishedKey(scheduleId, generation), LAST_PUBLISHED_TTL));
             }
             TranscriptionResult result = openAiStreamingService.transcribe(audioData, filename, hint);
             // The speech model sometimes says its hint back on a short or quiet chunk ("The speaker's name is
