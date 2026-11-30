@@ -563,10 +563,17 @@ public class InterviewEvaluationService {
                 IMPORTANT: In "answerNotes" give, for EVERY numbered question the candidate answered or skipped (not the
                 closing questions), one short phrase for what the answer got right and one for what it missed or got
                 wrong: the reason it did not score 10. For an answer rated 7/10, "missed" says what the other 3 marks
-                were for. Name the actual concept ("did not mention that @Transactional rolls back only on unchecked
+                were for. Below 10, "missed" is never "None" or empty: name the thing that was left out or
+                could have been better, or, if you find nothing, write that no mistake was found and the rating should
+                be reviewed. Name the actual concept ("did not mention that @Transactional rolls back only on unchecked
                 exceptions"), never just "lacked depth". A full-marks answer has an empty "missed"; a skipped or
                 unanswered one has an empty "gotRight" and "missed" says it was not answered. Explain the rating the
                 answer was given at the time; if you disagree with it, say so in "missed".
+                The reader of "answerNotes" is a recruiter with no technical background. Write one or two short, plain
+                sentences: say exactly what was wrong or left out, and what that means in practice ("Misspelled
+                'transition' as 'transcation', so the colour would change suddenly instead of smoothly"; "Typed 'salse'
+                instead of 'Sales', so the search would find no employees"). Never call code correct in "gotRight" if it
+                would not work as written: say which part was right ("The structure of the query was right").
                 IMPORTANT: "improvementPlan" says where and how the candidate can improve, as 3 to 6 concrete steps,
                 most important first. Each names the skill or area, the gap this interview showed (cite the question
                 where there is one, e.g. "Q7: could not explain overfitting beyond the definition"), and an action
@@ -1369,6 +1376,10 @@ public class InterviewEvaluationService {
                     }
                     String gotRight = textOrNull(n, "gotRight");
                     String missed = textOrNull(n, "missed");
+                    // "None." is not a reason: stored empty, so the results page does not present it as one.
+                    if (missed != null && missed.trim().matches("(?i)(none|nil|nothing|n/?a|not applicable|-)\\.?")) {
+                        missed = "";
+                    }
                     if ((gotRight == null || gotRight.isBlank()) && (missed == null || missed.isBlank())) {
                         continue;
                     }

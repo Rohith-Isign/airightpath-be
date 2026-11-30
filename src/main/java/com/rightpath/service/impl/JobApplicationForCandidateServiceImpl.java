@@ -92,6 +92,9 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
     @Value("${ats.screening.threshold:60.0}")
     private double atsThreshold;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.rightpath.service.state.SharedStateStore sharedState;
+
 
 
     public JobApplicationForCandidateServiceImpl(JobApplicationForCandidateRepository applicationForCandidateRepository,
@@ -106,6 +109,21 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
     
     @Override
     public void applyForJob(JobApplicationForCandidateDTO dto) {
+        // Two requests arriving together would both pass the "already applied" check before either had saved.
+        String lockKey = "job-apply:" + dto.getJobPrefix() + ":" + String.valueOf(dto.getEmail()).toLowerCase(Locale.ROOT);
+        if (sharedState != null && !sharedState.setIfAbsent(lockKey, "1", java.time.Duration.ofSeconds(60))) {
+            throw new IllegalStateException("Your application is already being submitted.");
+        }
+        try {
+            createApplication(dto);
+        } finally {
+            if (sharedState != null) {
+                sharedState.delete(lockKey);
+            }
+        }
+    }
+
+    private void createApplication(JobApplicationForCandidateDTO dto) {
         Users user = usersRepository.findById(dto.getEmail())
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with email: " + dto.getEmail()));
 
@@ -122,6 +140,12 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
                 && businessSchedule.today().isAfter(jobPost.getApplicationDeadline())) {
             throw new ApplicationDeadlinePassedException(
                     "Application deadline for " + jobPost.getJobTitle() + " has passed");
+        }
+
+        // One application per candidate per job. A second row also breaks every lookup that expects only one.
+        if (applicationForCandidateRepository.existsByJobPost_JobPrefixAndUser_Email(
+                dto.getJobPrefix(), dto.getEmail())) {
+            throw new IllegalStateException("You have already applied for this job.");
         }
 
         String jobTitle = jobPost.getJobTitle();
