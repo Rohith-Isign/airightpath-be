@@ -45,6 +45,31 @@ class SilenceIsNotALanguageTest {
     }
 
     @Test
+    void anotherLanguageWithNoTranscriptIsNamedOnlyWhenClearlySpoken() {
+        String telugu = "నా పేరు ప్రవీణ్ నేను ఇంజనీర్";
+        assertTrue(AudioTranscriptionService.clearlyForeign(new String[] {"telugu", telugu, "clear"}));
+        assertFalse(AudioTranscriptionService.clearlyForeign(new String[] {"telugu", telugu, "unclear"}));
+        assertFalse(AudioTranscriptionService.clearlyForeign(new String[] {"telugu", "ధన్యవాదాలు అందరికీ", "clear"}));
+        assertFalse(AudioTranscriptionService.clearlyForeign(new String[] {"english", "my name is Praveen", "clear"}));
+    }
+
+    @Test
+    void aNewRecordingStartsWithNothingHeard() {
+        var state = new com.rightpath.service.state.InMemorySharedStateStore();
+        var ttl = java.time.Duration.ofMinutes(1);
+        state.increment(AudioTranscriptionService.languageTotalKey(1L), ttl);
+        state.increment(AudioTranscriptionService.languageForeignKey(1L), ttl);
+        state.setIfAbsent(AudioTranscriptionService.languageWarnedKey(1L), "1", ttl);
+
+        AudioTranscriptionService.resetLanguageCheck(state, 1L);
+
+        assertTrue(state.get(AudioTranscriptionService.languageTotalKey(1L)).isEmpty());
+        assertTrue(state.get(AudioTranscriptionService.languageForeignKey(1L)).isEmpty());
+        assertTrue(state.get(AudioTranscriptionService.languageWarnedKey(1L)).isEmpty());
+        assertTrue(state.get(AudioTranscriptionService.languageGenerationKey(1L)).isPresent());
+    }
+
+    @Test
     void foreignTextStillNeedsTheTranscriptToHaveWords() {
         // The check that flags Telugu is unchanged; it is only no longer reached for an empty chunk.
         assertTrue(AudioTranscriptionService.looksForeign("telugu", "నా పేరు ప్రవీణ్ నేను ఇంజనీర్"));

@@ -72,6 +72,19 @@ public class AudioTranscriptionService {
                 return thread;
             });
 
+    /**
+     * Forgets what the language checks heard for the recording before. An answer that was discarded and recorded
+     * again, or never sent, left its counts behind, and the English answer after a Telugu one was flagged for it.
+     * Moving the generation on also stops a check still running for the old recording from counting.
+     */
+    public static void resetLanguageCheck(SharedStateStore state, Long scheduleId) {
+        state.delete(languageTotalKey(scheduleId));
+        state.delete(languageForeignKey(scheduleId));
+        state.delete(languageNameKey(scheduleId));
+        state.delete(languageWarnedKey(scheduleId));
+        state.increment(languageGenerationKey(scheduleId), Duration.ofHours(3));
+    }
+
     /** Language checks begun and ended for one answer, so the answer is not judged while one is still running. */
     static String languageStartedKey(Long scheduleId, String generation) {
         return "lang-started:" + scheduleId + ":" + generation;
@@ -200,7 +213,12 @@ public class AudioTranscriptionService {
         // What this chunk's English transcript held; the language check waits for it (see below). Left empty for a
         // chunk that was dropped or failed, so its language is never counted.
         java.util.concurrent.CompletableFuture<String> heard = new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<java.util.Optional<String[]>> detection = null;
         try {
+            // Each recording numbers its chunks from 0, so this is the start of a new attempt at an answer.
+            if (chunkIndex == 0) {
+                resetLanguageCheck(sharedState, scheduleId);
+            }
             String filename = String.format("chunk_%d.webm", chunkIndex);
             // The candidate's name and the technical terms they are likely to say (job, resume, question in hand), so
             // the speech model spells them as written. Falls back to the name alone.
@@ -216,8 +234,9 @@ public class AudioTranscriptionService {
                 // silence or a muted microphone the unpinned check invents a sentence, often in Telugu or Hindi
                 // script, and a candidate in a silent room was told they had not answered in English.
                 sharedState.increment(languageStartedKey(scheduleId, generation), LAST_PUBLISHED_TTL);
-                java.util.concurrent.CompletableFuture
-                        .supplyAsync(() -> openAiStreamingService.detectLanguage(audioData, filename), LANGUAGE_CHECKS)
+                detection = java.util.concurrent.CompletableFuture
+                        .supplyAsync(() -> openAiStreamingService.detectLanguage(audioData, filename), LANGUAGE_CHECKS);
+                detection
                         // On the language-check threads, never the transcription one: the count below may ask the
                         // model whether the speech was really another language, and that must not hold transcripts up.
                         .thenCombineAsync(heard, (language, words) -> {
@@ -284,7 +303,9 @@ public class AudioTranscriptionService {
             } else {
                 log.warn("Chunk {} for schedule {} produced empty transcription (audio may be silence or corrupt)",
                         chunkIndex, scheduleId);
-                publishDone(scheduleId, chunkIndex);
+                // Another language often leaves no English transcript at all. The candidate was then told "nothing
+                // was recorded, check your microphone", so the language is named instead when it is clearly heard.
+                publishDone(scheduleId, chunkIndex, unheardLanguage(scheduleId, chunkIndex, detection));
             }
         } catch (Exception e) {
             log.error("Error transcribing audio chunk {} for schedule {}", chunkIndex, scheduleId, e);
@@ -326,7 +347,47 @@ public class AudioTranscriptionService {
      * coming.</p>
      */
     private void publishDone(Long scheduleId, int chunkIndex) {
+        publishDone(scheduleId, chunkIndex, null);
+    }
+
+    /**
+     * The other language a chunk with no transcript was spoken in, or null. Stricter than the check on a chunk with
+     * words, because on silence the speech model invents text in other scripts: it must be sure it heard speech and
+     * give at least a short sentence.
+     */
+    private String unheardLanguage(Long scheduleId, int chunkIndex,
+            java.util.concurrent.CompletableFuture<java.util.Optional<String[]>> detection) {
+        if (detection == null) {
+            return null;
+        }
+        try {
+            String[] found = detection.get(8, java.util.concurrent.TimeUnit.SECONDS).orElse(null);
+            if (found == null || !clearlyForeign(found)
+                    || !openAiStreamingService.confirmNotEnglish(found[0], found[1], "")) {
+                return null;
+            }
+            log.info("Chunk {} for schedule {}: no English transcript, spoken in {}", chunkIndex, scheduleId, found[0]);
+            return found[0];
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception e) {
+            log.debug("No language for the unheard chunk {} of schedule {}", chunkIndex, scheduleId, e);
+            return null;
+        }
+    }
+
+    /** A detection of {language, text, confidence} that is another language, clearly spoken, and a few words long. */
+    static boolean clearlyForeign(String[] found) {
+        return found.length > 2 && "clear".equals(found[2]) && looksForeign(found[0], found[1])
+                && found[1].trim().split("\\s+").length >= 4;
+    }
+
+    private void publishDone(Long scheduleId, int chunkIndex, String foreignLanguage) {
         Map<String, Object> message = new HashMap<>();
+        if (foreignLanguage != null) {
+            message.put("foreignLanguage", foreignLanguage);
+        }
         message.put("text", "");
         message.put("words", java.util.List.of());
         message.put("duration", 0);

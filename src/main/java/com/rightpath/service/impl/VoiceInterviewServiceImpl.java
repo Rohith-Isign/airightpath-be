@@ -1190,13 +1190,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         if (sharedState == null) {
             return;
         }
-        sharedState.delete(AudioTranscriptionServiceKeys.total(scheduleId));
-        sharedState.delete(AudioTranscriptionServiceKeys.foreign(scheduleId));
-        sharedState.delete(AudioTranscriptionServiceKeys.name(scheduleId));
-        sharedState.delete(com.rightpath.service.AudioTranscriptionService.languageWarnedKey(scheduleId));
-        // Language checks still running for the answer just sent are not counted against the next one.
-        sharedState.increment(com.rightpath.service.AudioTranscriptionService.languageGenerationKey(scheduleId),
-                java.time.Duration.ofHours(3));
+        com.rightpath.service.AudioTranscriptionService.resetLanguageCheck(sharedState, scheduleId);
     }
 
     /**
