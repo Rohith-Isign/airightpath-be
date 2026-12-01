@@ -229,6 +229,9 @@ public class InterviewEvaluationService {
             return recordNotAssessable(schedule, entries);
         }
 
+        // Also puts right a mark already stored, so re-evaluating an earlier interview corrects it.
+        java.util.Set<Integer> notAnswered = zeroNonAnswers(entries);
+
         // Build transcript
         StringBuilder transcript = new StringBuilder();
         transcript.append("Position: ").append(schedule.getJobPrefix()).append("\n");
@@ -338,6 +341,7 @@ public class InterviewEvaluationService {
         } else {
             alignToRequirements(result, fixedRequirements);
         }
+        explainNonAnswers(result, notAnswered);
         markFromRatings(result, entries);
         if (levelProgression != null && schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
             applyRatedSkillScores(result, levelProgression.averageRatings(entries,
@@ -1003,6 +1007,51 @@ public class InterviewEvaluationService {
             double avg = average.getAsDouble();
             concept.setStatus(avg >= 7 ? "CORRECT" : avg >= 4 ? "PARTIAL" : "INCORRECT");
         }
+    }
+
+    /**
+     * Gives 0 to every answer that only said the candidate did not know or asked to move on.
+     *
+     * @return the numbers of those questions, counted as the transcript counts them
+     */
+    private java.util.Set<Integer> zeroNonAnswers(List<VoiceConversationEntry> entries) {
+        java.util.Set<Integer> numbers = new java.util.TreeSet<>();
+        int number = 0;
+        VoiceConversationEntry question = null;
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() == ConversationRole.INTERVIEWER) {
+                number++;
+                question = entry;
+            } else if (entry.getRole() == ConversationRole.CANDIDATE && question != null
+                    // The introduction and the closing reply test no skill and carry no rating: left alone.
+                    && (question.getSkill() != null || entry.getAnswerScore() != null)
+                    && com.rightpath.util.NonAnswerDetector.isNonAnswer(entry.getContent())) {
+                numbers.add(number);
+                if (!Integer.valueOf(0).equals(entry.getAnswerScore())) {
+                    entry.setAnswerScore(0);
+                    entry.setAnswerCorrect(false);
+                    entryRepository.save(entry);
+                }
+            }
+        }
+        return numbers;
+    }
+
+    /** What the report says for those questions, in place of the grader's note: nothing was right. */
+    static void explainNonAnswers(VoiceEvaluationResult result, java.util.Set<Integer> questionNumbers) {
+        if (questionNumbers.isEmpty()) {
+            return;
+        }
+        List<VoiceEvaluationResult.AnswerNote> notes = new ArrayList<>();
+        if (result.getAnswerNotes() != null) {
+            result.getAnswerNotes().stream()
+                    .filter(note -> !questionNumbers.contains(note.getQuestionNumber()))
+                    .forEach(notes::add);
+        }
+        questionNumbers.forEach(number -> notes.add(new VoiceEvaluationResult.AnswerNote(number, "",
+                "Not answered: the candidate said they did not know or asked to skip the question.")));
+        notes.sort(java.util.Comparator.comparingInt(VoiceEvaluationResult.AnswerNote::getQuestionNumber));
+        result.setAnswerNotes(notes);
     }
 
     /**

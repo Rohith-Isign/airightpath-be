@@ -739,10 +739,15 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         uncovered);
             }
 
+            // Saying "I don't know, skip it" is a skip said aloud: scored 0, and not followed up.
+            boolean saidDontKnow = !skipped && !closingAsked && !moreQuestionsWelcome
+                    && (request.getCodeContent() == null || request.getCodeContent().isBlank())
+                    && com.rightpath.util.NonAnswerDetector.isNonAnswer(request.getTranscript());
+
             String turnPrompt = contextService.buildNextQuestionPrompt(
                     current,
-                    skipped ? "" : request.getTranscript(),
-                    skipped,
+                    skipped || saidDontKnow ? "" : request.getTranscript(),
+                    skipped || saidDontKnow,
                     request.getCodeContent(),
                     request.getCodeLanguage());
             if (moreQuestionsWelcome) {
@@ -965,7 +970,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     markLastAnswerNotEnglish(s.getId());
                 }
                 // Replies to the closing question ("yes", "no questions") are not answers to grade.
-                if ((turn.hasScore() || turn.codeMismatch() || notEnglish) && !skipped && !answeringClosing) {
+                if ((turn.hasScore() || turn.codeMismatch() || notEnglish || saidDontKnow) && !skipped && !answeringClosing) {
                     mismatchFlagged.set(applyScoreToLastAnswer(s.getId(),
                             notEnglish ? Integer.valueOf(0) : turn.answerScore(), turn.codeMismatch()));
                 }
@@ -1348,6 +1353,10 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             if (applied != null && !hasCode && answeredCodingQuestion(scheduleId, last)) {
                 applied = Math.min(applied, spokenOnlyCodingMax);
             }
+            // Nor does only saying they do not know, whatever rating came with it, or if none did.
+            if (!hasCode && com.rightpath.util.NonAnswerDetector.isNonAnswer(last.getContent())) {
+                applied = 0;
+            }
             if (applied != null) {
                 last.setAnswerScore(applied);
                 if (levelProgression != null) {
@@ -1620,15 +1629,13 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private java.util.List<VoiceConversationEntry> historyWithScore(Long scheduleId, Integer score) {
         java.util.List<VoiceConversationEntry> history =
                 new java.util.ArrayList<>(entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId));
-        if (score == null) {
-            return history;
-        }
         for (int i = history.size() - 1; i >= 0; i--) {
             VoiceConversationEntry entry = history.get(i);
             if (entry.getRole() == ConversationRole.CANDIDATE) {
-                if (entry.getAnswerScore() == null) {
+                Integer rating = com.rightpath.util.NonAnswerDetector.isNonAnswer(entry.getContent()) ? Integer.valueOf(0) : score;
+                if (entry.getAnswerScore() == null && rating != null) {
                     history.set(i, VoiceConversationEntry.builder().role(ConversationRole.CANDIDATE)
-                            .content(entry.getContent()).codeContent(entry.getCodeContent()).answerScore(score)
+                            .content(entry.getContent()).codeContent(entry.getCodeContent()).answerScore(rating)
                             .build());
                 }
                 break;
