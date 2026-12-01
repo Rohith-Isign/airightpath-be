@@ -160,10 +160,22 @@ public class InterviewEvaluationService {
     public VoiceEvaluationResult reEvaluate(Long scheduleId) {
         CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId)
                 .orElseThrow(() -> new RuntimeException("Schedule not found: " + scheduleId));
+        String previousEvaluation = schedule.getEvaluationJson();
+        InterviewResult previousResult = schedule.getInterviewResult();
         schedule.setEvaluationJson(null);
         schedule.setInterviewResult(InterviewResult.PENDING);
         scheduleRepo.save(schedule);
-        return evaluateInterview(scheduleId);
+        try {
+            return evaluateInterview(scheduleId);
+        } catch (RuntimeException e) {
+            // Put back what was there. The old result was cleared before the new grading, so a failed model call left
+            // an interview that had a score showing none at all.
+            CandidateInterviewSchedule current = scheduleRepo.findById(scheduleId).orElse(schedule);
+            current.setEvaluationJson(previousEvaluation);
+            current.setInterviewResult(previousResult);
+            scheduleRepo.save(current);
+            throw e;
+        }
     }
 
     public VoiceEvaluationResult evaluateInterview(Long scheduleId) {
