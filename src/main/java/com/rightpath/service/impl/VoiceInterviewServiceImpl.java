@@ -950,6 +950,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             ParsedInterviewReply turn = parsed;
             boolean completed = finished;
             java.util.concurrent.atomic.AtomicBoolean mismatchFlagged = new java.util.concurrent.atomic.AtomicBoolean();
+            // A question that assesses a skill: not the resume, introduction or closing turns, which carry no tags.
+            boolean assessmentTurn = !finished && !parsed.closing() && !isClosingQuestion(spoken) && !resumeQuestion
+                    && introductionReask == null && !inviteQuestion && !closingAsked && !moreQuestionsWelcome;
 
             transactionTemplate.execute(status -> {
                 CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId).orElseThrow();
@@ -975,14 +978,29 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                             notEnglish ? Integer.valueOf(0) : turn.answerScore(), turn.codeMismatch()));
                 }
 
+                String questionSkill = levelOf(turn) == null && turn.closing() ? null
+                        : contextService.canonicalSkill(s, turn.skill());
+                String questionLevel = levelOf(turn);
+                // A technical assessment question left untagged is tagged here; resume, introduction and closing
+                // turns are meant to carry none.
+                if (s.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                        && (questionSkill == null || questionLevel == null) && assessmentTurn
+                        && !contextService.inResumePhase(s)) {
+                    String[] tags = com.rightpath.service.InterviewLevelProgression.tagsFor(questionSkill,
+                            questionLevel, turn.turnKind() != null && turn.turnKind() != TurnKind.NEW_QUESTION, spoken,
+                            contextService.requiredSkills(s),
+                            entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(s.getId()));
+                    questionSkill = tags[0];
+                    questionLevel = tags[1];
+                }
+
                 entryRepository.save(VoiceConversationEntry.builder()
                         .interviewSchedule(s)
                         .role(ConversationRole.INTERVIEWER)
                         .content(spoken)
                         .topic(turn.hasTopic() ? turn.topic() : null)
-                        .level(levelOf(turn))
-                        .skill(levelOf(turn) == null && turn.closing() ? null
-                                : contextService.canonicalSkill(s, turn.skill()))
+                        .level(questionLevel)
+                        .skill(questionSkill)
                         .competency(levelOf(turn) == null ? null : turn.competency())
                         .turnKind(turn.turnKind())
                         .build());
