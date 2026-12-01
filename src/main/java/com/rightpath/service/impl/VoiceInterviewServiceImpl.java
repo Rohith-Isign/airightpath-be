@@ -60,15 +60,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private static final java.util.regex.Pattern QUESTION_TYPE_TAG_PATTERN =
             java.util.regex.Pattern.compile("\\[(CODING|THEORY|NON-TECH)]\\s*", java.util.regex.Pattern.CASE_INSENSITIVE);
 
+    /** Said while the next question is prepared. Neutral: praising every answer told a candidate nothing true. */
     private static final List<String> FILLERS = List.of(
-            "That's a great point, let me think about what I'd like to explore next...",
-            "Interesting, I appreciate you sharing that. Let me consider my follow-up...",
-            "Thank you for that detailed response. Give me a moment...",
-            "That's really helpful context. Let me think about the best direction to go...",
-            "I see, that's quite insightful. Let me formulate my next question...",
-            "Great, I appreciate the thoroughness of your answer. One moment...",
-            "That makes sense. Let me think about what would be most valuable to discuss next...",
-            "Wonderful. Let me take a moment to consider the best follow-up..."
+            "Okay, thank you. Give me a moment...",
+            "Alright. One moment, please...",
+            "Got it. Let me think about the next question...",
+            "Thank you. Just a moment..."
     );
 
     private static final Random random = new Random();
@@ -2028,9 +2025,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private static final String NEW_PROBLEM_DIRECTIVE =
             "Your reply asked a coding problem that was already asked in this interview, and the candidate's answer "
                     + "to it has been recorded and rated. Do NOT ask it again or reword it. Keep your [SCORE] for "
-                    + "their last answer, say in at most one sentence what was right or missing in it (never the "
-                    + "solution), then ask a DIFFERENT question: a new coding problem on different ground, with its "
-                    + "Task type line and exactly two examples, or a question on another skill.";
+                    + "their last answer, thank them in a few neutral words without saying whether it was right, "
+                    + "then ask a DIFFERENT question: a new coding problem on different ground, with its Task type "
+                    + "line and exactly two examples, or a question on another skill.";
 
     private static final String CODING_EXAMPLES_DIRECTIVE =
             "Your reply asked a coding question without examples. Send the SAME coding question again, starting "
