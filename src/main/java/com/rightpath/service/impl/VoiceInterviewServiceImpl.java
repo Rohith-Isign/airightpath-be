@@ -60,15 +60,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private static final java.util.regex.Pattern QUESTION_TYPE_TAG_PATTERN =
             java.util.regex.Pattern.compile("\\[(CODING|THEORY|NON-TECH)]\\s*", java.util.regex.Pattern.CASE_INSENSITIVE);
 
+    /** Said while the next question is prepared. Neutral: praising every answer told a candidate nothing true. */
     private static final List<String> FILLERS = List.of(
-            "That's a great point, let me think about what I'd like to explore next...",
-            "Interesting, I appreciate you sharing that. Let me consider my follow-up...",
-            "Thank you for that detailed response. Give me a moment...",
-            "That's really helpful context. Let me think about the best direction to go...",
-            "I see, that's quite insightful. Let me formulate my next question...",
-            "Great, I appreciate the thoroughness of your answer. One moment...",
-            "That makes sense. Let me think about what would be most valuable to discuss next...",
-            "Wonderful. Let me take a moment to consider the best follow-up..."
+            "Okay, thank you. Give me a moment...",
+            "Alright. One moment, please...",
+            "Got it. Let me think about the next question...",
+            "Thank you. Just a moment..."
     );
 
     private static final Random random = new Random();
@@ -739,10 +736,15 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         uncovered);
             }
 
+            // Saying "I don't know, skip it" is a skip said aloud: scored 0, and not followed up.
+            boolean saidDontKnow = !skipped && !closingAsked && !moreQuestionsWelcome
+                    && (request.getCodeContent() == null || request.getCodeContent().isBlank())
+                    && com.rightpath.util.NonAnswerDetector.isNonAnswer(request.getTranscript());
+
             String turnPrompt = contextService.buildNextQuestionPrompt(
                     current,
-                    skipped ? "" : request.getTranscript(),
-                    skipped,
+                    skipped || saidDontKnow ? "" : request.getTranscript(),
+                    skipped || saidDontKnow,
                     request.getCodeContent(),
                     request.getCodeLanguage());
             if (moreQuestionsWelcome) {
@@ -945,6 +947,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             ParsedInterviewReply turn = parsed;
             boolean completed = finished;
             java.util.concurrent.atomic.AtomicBoolean mismatchFlagged = new java.util.concurrent.atomic.AtomicBoolean();
+            // A question that assesses a skill: not the resume, introduction or closing turns, which carry no tags.
+            boolean assessmentTurn = !finished && !parsed.closing() && !isClosingQuestion(spoken) && !resumeQuestion
+                    && introductionReask == null && !inviteQuestion && !closingAsked && !moreQuestionsWelcome;
 
             transactionTemplate.execute(status -> {
                 CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId).orElseThrow();
@@ -965,9 +970,25 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     markLastAnswerNotEnglish(s.getId());
                 }
                 // Replies to the closing question ("yes", "no questions") are not answers to grade.
-                if ((turn.hasScore() || turn.codeMismatch() || notEnglish) && !skipped && !answeringClosing) {
+                if ((turn.hasScore() || turn.codeMismatch() || notEnglish || saidDontKnow) && !skipped && !answeringClosing) {
                     mismatchFlagged.set(applyScoreToLastAnswer(s.getId(),
                             notEnglish ? Integer.valueOf(0) : turn.answerScore(), turn.codeMismatch()));
+                }
+
+                String questionSkill = levelOf(turn) == null && turn.closing() ? null
+                        : contextService.canonicalSkill(s, turn.skill());
+                String questionLevel = levelOf(turn);
+                // A technical assessment question left untagged is tagged here; resume, introduction and closing
+                // turns are meant to carry none.
+                if (s.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                        && (questionSkill == null || questionLevel == null) && assessmentTurn
+                        && !contextService.inResumePhase(s)) {
+                    String[] tags = com.rightpath.service.InterviewLevelProgression.tagsFor(questionSkill,
+                            questionLevel, turn.turnKind() != null && turn.turnKind() != TurnKind.NEW_QUESTION, spoken,
+                            contextService.requiredSkills(s),
+                            entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(s.getId()));
+                    questionSkill = tags[0];
+                    questionLevel = tags[1];
                 }
 
                 entryRepository.save(VoiceConversationEntry.builder()
@@ -975,9 +996,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         .role(ConversationRole.INTERVIEWER)
                         .content(spoken)
                         .topic(turn.hasTopic() ? turn.topic() : null)
-                        .level(levelOf(turn))
-                        .skill(levelOf(turn) == null && turn.closing() ? null
-                                : contextService.canonicalSkill(s, turn.skill()))
+                        .level(questionLevel)
+                        .skill(questionSkill)
                         .competency(levelOf(turn) == null ? null : turn.competency())
                         .turnKind(turn.turnKind())
                         .build());
@@ -1190,13 +1210,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         if (sharedState == null) {
             return;
         }
-        sharedState.delete(AudioTranscriptionServiceKeys.total(scheduleId));
-        sharedState.delete(AudioTranscriptionServiceKeys.foreign(scheduleId));
-        sharedState.delete(AudioTranscriptionServiceKeys.name(scheduleId));
-        sharedState.delete(com.rightpath.service.AudioTranscriptionService.languageWarnedKey(scheduleId));
-        // Language checks still running for the answer just sent are not counted against the next one.
-        sharedState.increment(com.rightpath.service.AudioTranscriptionService.languageGenerationKey(scheduleId),
-                java.time.Duration.ofHours(3));
+        com.rightpath.service.AudioTranscriptionService.resetLanguageCheck(sharedState, scheduleId);
     }
 
     /**
@@ -1353,6 +1367,10 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // never a coding score. It was being rated 7/10 for a spoken outline.
             if (applied != null && !hasCode && answeredCodingQuestion(scheduleId, last)) {
                 applied = Math.min(applied, spokenOnlyCodingMax);
+            }
+            // Nor does only saying they do not know, whatever rating came with it, or if none did.
+            if (!hasCode && com.rightpath.util.NonAnswerDetector.isNonAnswer(last.getContent())) {
+                applied = 0;
             }
             if (applied != null) {
                 last.setAnswerScore(applied);
@@ -1626,15 +1644,13 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private java.util.List<VoiceConversationEntry> historyWithScore(Long scheduleId, Integer score) {
         java.util.List<VoiceConversationEntry> history =
                 new java.util.ArrayList<>(entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId));
-        if (score == null) {
-            return history;
-        }
         for (int i = history.size() - 1; i >= 0; i--) {
             VoiceConversationEntry entry = history.get(i);
             if (entry.getRole() == ConversationRole.CANDIDATE) {
-                if (entry.getAnswerScore() == null) {
+                Integer rating = com.rightpath.util.NonAnswerDetector.isNonAnswer(entry.getContent()) ? Integer.valueOf(0) : score;
+                if (entry.getAnswerScore() == null && rating != null) {
                     history.set(i, VoiceConversationEntry.builder().role(ConversationRole.CANDIDATE)
-                            .content(entry.getContent()).codeContent(entry.getCodeContent()).answerScore(score)
+                            .content(entry.getContent()).codeContent(entry.getCodeContent()).answerScore(rating)
                             .build());
                 }
                 break;
@@ -2009,9 +2025,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private static final String NEW_PROBLEM_DIRECTIVE =
             "Your reply asked a coding problem that was already asked in this interview, and the candidate's answer "
                     + "to it has been recorded and rated. Do NOT ask it again or reword it. Keep your [SCORE] for "
-                    + "their last answer, say in at most one sentence what was right or missing in it (never the "
-                    + "solution), then ask a DIFFERENT question: a new coding problem on different ground, with its "
-                    + "Task type line and exactly two examples, or a question on another skill.";
+                    + "their last answer, thank them in a few neutral words without saying whether it was right, "
+                    + "then ask a DIFFERENT question: a new coding problem on different ground, with its Task type "
+                    + "line and exactly two examples, or a question on another skill.";
 
     private static final String CODING_EXAMPLES_DIRECTIVE =
             "Your reply asked a coding question without examples. Send the SAME coding question again, starting "

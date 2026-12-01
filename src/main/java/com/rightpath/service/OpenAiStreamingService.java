@@ -379,8 +379,18 @@ public class OpenAiStreamingService {
                         return java.util.Optional.empty();
                     }
                 }
+                // "clear" when some stretch was surely speech, confidently written and not a loop.
+                boolean clear = false;
+                for (JsonNode segment : segments) {
+                    if (segment.path("no_speech_prob").asDouble(1) < 0.4
+                            && segment.path("avg_logprob").asDouble(-10) > -1.0
+                            && segment.path("compression_ratio").asDouble(10) < 2.4) {
+                        clear = true;
+                        break;
+                    }
+                }
                 return language.isBlank() ? java.util.Optional.empty()
-                        : java.util.Optional.of(new String[] {language, text});
+                        : java.util.Optional.of(new String[] {language, text, clear ? "clear" : "unclear"});
             }
         } catch (Exception e) {
             log.debug("Language detection failed for {}", filename, e);
