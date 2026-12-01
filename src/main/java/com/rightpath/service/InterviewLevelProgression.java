@@ -252,6 +252,35 @@ public class InterviewLevelProgression {
         return averages;
     }
 
+    /**
+     * The numbers of the questions that count towards each skill in {@link #averageRatings}, numbered as the
+     * transcript numbers them: interviewer turns in order. A question counts towards one skill only.
+     */
+    public Map<String, List<Integer>> questionNumbersBySkill(List<VoiceConversationEntry> entries,
+            List<String> required) {
+        Map<String, List<Integer>> numbers = new LinkedHashMap<>();
+        String skill = null;
+        int number = 0;
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() != ConversationRole.INTERVIEWER) {
+                continue;
+            }
+            number++;
+            boolean followUp = entry.getTurnKind() != null
+                    && entry.getTurnKind() != com.rightpath.enums.TurnKind.NEW_QUESTION;
+            if (entry.getSkill() != null && !entry.getSkill().isBlank()) {
+                String named = canonical(entry.getSkill(), required);
+                skill = named != null ? named : entry.getSkill().trim();
+            } else if (!followUp) {
+                skill = null;
+            }
+            if (skill != null && entry.getLevel() != null) {
+                numbers.computeIfAbsent(skill, s -> new java.util.ArrayList<>()).add(number);
+            }
+        }
+        return numbers;
+    }
+
     public Map<String, String> demonstratedLevels(List<VoiceConversationEntry> entries, List<String> required) {
         Map<String, int[][]> counts = new LinkedHashMap<>(); // skill -> [level][correct, judged]
         String skill = null;

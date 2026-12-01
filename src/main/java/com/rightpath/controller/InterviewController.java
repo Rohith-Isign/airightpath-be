@@ -626,6 +626,29 @@ public class InterviewController {
 		return ResponseEntity.accepted().build();
 	}
 
+	/** A few seconds of an answer in progress, checked only for being in English. */
+	@PostMapping(value = "/voice/{scheduleId}/language-probe", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+	@PreAuthorize("hasAuthority('INTERVIEW_ANSWER')")
+	public ResponseEntity<Void> languageProbe(@PathVariable Long scheduleId, @RequestParam("audio") MultipartFile audio,
+			@RequestParam(value = "sessionId", required = false) String sessionId,
+			org.springframework.security.core.Authentication authentication) throws java.io.IOException {
+		var owned = scheduleRepo.findByIdAndEmail(scheduleId, authentication.getName());
+		if (owned.isEmpty()) {
+			throw new org.springframework.security.access.AccessDeniedException(
+					"Interview " + scheduleId + " is not assigned to the authenticated candidate");
+		}
+		String active = owned.get().getActiveSessionId();
+		if (sessionId != null && !sessionId.isBlank() && active != null && !active.equals(sessionId)) {
+			return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).build();
+		}
+		// A probe is seconds long; anything large is not one.
+		if (audio.isEmpty() || audio.getSize() > 1024 * 1024) {
+			throw new IllegalArgumentException("A short audio clip is required");
+		}
+		audioTranscriptionService.probeLanguageAsync(scheduleId, audio.getBytes());
+		return ResponseEntity.accepted().build();
+	}
+
 	/**
 	 * A playable link to one of an interview's recordings.
 	 *

@@ -187,7 +187,7 @@ public class InterviewEvaluationService {
         // so they are graded again here instead.
         VoiceEvaluationResult cached = schedule.getEvaluationJson() == null || schedule.getEvaluationJson().isBlank()
                 ? null
-                : parseEvaluation(schedule.getEvaluationJson());
+                : readStored(schedule.getEvaluationJson());
         if (cached != null && UNABLE_TO_EVALUATE.equals(cached.getRecommendation())) {
             log.warn("Schedule {} holds a failed evaluation; grading it again", scheduleId);
             schedule.setEvaluationJson(null);
@@ -372,7 +372,13 @@ public class InterviewEvaluationService {
         List<String> required = schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
                 ? requiredSkills(schedule.getJobPrefix()) : List.of();
         String graderSaid = result.getRecommendation();
-        decide(result, scopePassMark, required);
+        if (levelProgression != null && applyJdSkillScores(result, required,
+                levelProgression.averageRatings(entries, required),
+                levelProgression.questionNumbersBySkill(entries, required), scopePassMark)) {
+            graderSaid = result.getRecommendation();
+        } else {
+            decide(result, scopePassMark, required);
+        }
         if (decidable && result.getRecommendation() != null
                 && !result.getRecommendation().equals(graderSaid)) {
             log.info("Schedule {}: recommendation {} changed to {} to match the role fit ({})", scheduleId,
@@ -1258,6 +1264,111 @@ public class InterviewEvaluationService {
             current.setInterviewResult(computed.getInterviewResult());
         }
         scheduleRepo.save(current);
+    }
+
+    /**
+     * A result this service stored, read back whole. It was read with {@link #parseEvaluation}, which is written for
+     * the model's reply and so dropped everything worked out here: the job-fit score, coverage, pass mark and the
+     * reason for the result never reached the results page. A stored model reply still goes to the parser.
+     */
+    VoiceEvaluationResult readStored(String json) {
+        try {
+            JsonNode node = objectMapper.readTree(json);
+            if (node.has("speechAnalysis")) {
+                return objectMapper.readerFor(VoiceEvaluationResult.class)
+                        .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                        .readValue(node);
+            }
+        } catch (Exception e) {
+            log.warn("Could not read the stored evaluation in full; reading what can be", e);
+        }
+        return parseEvaluation(json);
+    }
+
+    /**
+     * Scores a technical interview against the job: every required skill counts equally, each as the average rating
+     * its own questions were given, and a required skill never asked about counts nothing. Worked out only from the
+     * job's skills and the saved ratings, so grading the same interview again gives the same score.
+     *
+     * @return false, changing nothing, when the job lists no skills or no question was recorded against a skill
+     */
+    static boolean applyJdSkillScores(VoiceEvaluationResult result, List<String> required,
+            Map<String, Double> averages, Map<String, List<Integer>> questions, double passMark) {
+        if (required == null || required.isEmpty() || averages == null || averages.isEmpty()) {
+            return false;
+        }
+        Map<String, VoiceEvaluationResult.SkillScore> graded = new java.util.HashMap<>();
+        if (result.getSkillScores() != null) {
+            result.getSkillScores().forEach(s -> graded.put(s.getSkill(), s));
+        }
+        List<VoiceEvaluationResult.SkillScore> skills = new ArrayList<>();
+        List<String> strong = new ArrayList<>();
+        List<String> weak = new ArrayList<>();
+        List<String> untested = new ArrayList<>();
+        List<String> notShown = new ArrayList<>();
+        double earned = 0;
+        for (String skill : required) {
+            Double average = averages.get(skill);
+            VoiceEvaluationResult.SkillScore score = graded.get(skill);
+            if (score == null) {
+                score = VoiceEvaluationResult.SkillScore.builder().skill(skill).highestLevel("NONE").build();
+            }
+            score.setAssessed(average != null);
+            score.setScore(average == null ? 0 : Math.round(average * 10.0) / 10.0);
+            score.setQuestionNumbers(questions.getOrDefault(skill, List.of()));
+            if (average == null) {
+                score.setHighestLevel("NONE");
+                score.setFeedback("Not covered: the job needs this skill and no question tested it, so it counts 0.");
+                untested.add(skill);
+                notShown.add(skill);
+            } else {
+                earned += average;
+                String line = skill + " (" + Math.round(average * 10) + "%)";
+                (average >= 6 ? strong : weak).add(line);
+                if (average == 0) {
+                    notShown.add(skill);
+                }
+            }
+            skills.add(score);
+        }
+        int tested = required.size() - untested.size();
+        double fit = Math.round(earned / required.size() * 100.0) / 10.0; // out of 100
+        boolean meets = fit >= passMark && notShown.isEmpty();
+
+        result.setScoreBasis("JD_SKILLS");
+        result.setSkillScores(skills);
+        result.setScopeScore(fit);
+        result.setOverallScore(Math.round(fit) / 10.0);
+        result.setAssessedScore(tested == 0 ? 0 : Math.round(earned / tested * 10.0) / 10.0);
+        result.setCoverage(Math.round((double) tested / required.size() * 1000.0) / 1000.0);
+        result.setNotCovered(untested.stream()
+                .map(skill -> skill + ": required by the job, not tested in this interview")
+                .toList());
+        result.setPassMark(passMark);
+        result.setMeetsPassMark(meets);
+        result.setMissingCoreSkills(notShown);
+
+        StringBuilder reason = new StringBuilder(String.format(java.util.Locale.ROOT,
+                "%s for this job: %.0f%% against a pass mark of %.0f%%.", meets ? "Suitable" : "Not suitable", fit,
+                passMark));
+        if (!strong.isEmpty()) {
+            reason.append(" Good: ").append(String.join(", ", strong)).append('.');
+        }
+        if (!weak.isEmpty()) {
+            reason.append(" Needs improvement: ").append(String.join(", ", weak)).append('.');
+        }
+        if (!untested.isEmpty()) {
+            reason.append(" Not covered: ").append(String.join(", ", untested)).append('.');
+        }
+        result.setResultReason(reason.toString());
+
+        // From the numbers, not the model's opinion, which differed from one grading to the next.
+        if (result.getRecommendation() != null) {
+            result.setRecommendation(meets
+                    ? (fit >= passMark + 15 ? "HIRE" : "LEAN_HIRE")
+                    : (fit < passMark - 20 ? "NO_HIRE" : "LEAN_NO_HIRE"));
+        }
+        return true;
     }
 
     private VoiceEvaluationResult parseEvaluation(String json) {

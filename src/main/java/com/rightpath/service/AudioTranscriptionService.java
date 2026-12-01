@@ -206,6 +206,30 @@ public class AudioTranscriptionService {
         }
     }
 
+    /**
+     * Listens to a few seconds of an answer still being spoken, only to find out whether it is in English. The
+     * answer's own audio arrives minutes later or at the end, too late to stop someone who has switched language
+     * partway. It warns and nothing else: the clip is not transcribed into the answer or counted towards its score.
+     */
+    public void probeLanguageAsync(Long scheduleId, byte[] audioData) {
+        if (!detectLanguage) {
+            return;
+        }
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            String[] found = openAiStreamingService.detectLanguage(audioData, "probe.webm").orElse(null);
+            if (found == null || !clearlyForeign(found)
+                    || !openAiStreamingService.confirmNotEnglish(found[0], found[1], "")) {
+                return;
+            }
+            log.info("Interview {}: another language heard while answering (detected as {})", scheduleId, found[0]);
+            messagingTemplate.convertAndSend("/topic/interview/" + scheduleId + "/language-warning",
+                    Map.of("language", found[0], "live", true));
+        }, LANGUAGE_CHECKS).exceptionally(e -> {
+            log.debug("Language probe failed for interview {}", scheduleId, e);
+            return null;
+        });
+    }
+
     @Async("transcriptionExecutor")
     public void transcribeAsync(Long scheduleId, byte[] audioData, int chunkIndex) {
         log.info("Transcribing chunk {} for schedule {} ({} bytes)", chunkIndex, scheduleId, audioData.length);

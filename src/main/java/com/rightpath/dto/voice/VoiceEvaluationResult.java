@@ -139,6 +139,9 @@ public class VoiceEvaluationResult {
      */
     private Double scopeScore;
 
+    /** "JD_SKILLS" when the score is the job's required skills, each as its own questions were rated. */
+    private String scoreBasis;
+
     /** The share of the role's requirements, out of 100, a pass needs (the configured pass mark). */
     private Double passMark;
 
