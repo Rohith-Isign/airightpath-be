@@ -70,6 +70,14 @@ class SilenceIsNotALanguageTest {
     }
 
     @Test
+    void evenOneWordOfAnotherLanguageIsNoticed() {
+        assertTrue(AudioTranscriptionService.containsOtherLanguage("A for loop is used అంటే to repeat code"));
+        assertTrue(AudioTranscriptionService.containsOtherLanguage("I used it, matlab, to repeat code"));
+        assertFalse(AudioTranscriptionService.containsOtherLanguage("A for loop is used to repeat code, Sai."));
+        assertFalse(AudioTranscriptionService.containsOtherLanguage(""));
+    }
+
+    @Test
     void foreignTextStillNeedsTheTranscriptToHaveWords() {
         // The check that flags Telugu is unchanged; it is only no longer reached for an empty chunk.
         assertTrue(AudioTranscriptionService.looksForeign("telugu", "నా పేరు ప్రవీణ్ నేను ఇంజనీర్"));
