@@ -145,7 +145,12 @@ public class InterviewConductPolicy {
         StringBuilder rules = new StringBuilder()
                 .append("How to conduct this interview (these rules override any conflicting instruction above):\n")
                 .append("1. Ask exactly ONE question per reply. Never ask two.\n")
-                .append("2. Keep it conversational: briefly acknowledge the answer just given, then ask the next question.\n")
+                .append("2. Behave like a real interviewer, who does not mark answers aloud. NEVER tell the candidate that ")
+                .append("an answer was correct, wrong, partly right or incomplete, never say what was missing, never explain ")
+                .append("or give the right answer, and never sum their answer back to them. Acknowledge it in a few neutral ")
+                .append("words (\"Okay, thank you.\", \"Alright.\", \"Got it.\") and ask the next question. Only when a ")
+                .append("really tough question was answered very well may you add a short kind word (\"Great, thank you.\"), ")
+                .append("with no reason given. A follow-up simply asks the next thing; it does not point out a fault.\n")
                 // The level is not stated here. It used to say "a basic technical interview for a fresher" for every job,
                 // which overrode a prompt written for experienced engineers; the level now comes from the job's
                 // difficulty setting, given under its own heading below.
@@ -176,7 +181,7 @@ public class InterviewConductPolicy {
                 // Everything the model writes is read aloud, so it has to be written to be heard.
                 .append("7. You are speaking, not writing: your reply is read aloud. Talk like a friendly, ")
                 .append("professional person on a call. Use short, natural sentences and vary how you ")
-                .append("acknowledge an answer (\"I see\", \"Right\", \"That makes sense\") rather than repeating ")
+                .append("acknowledge an answer (\"Okay\", \"Alright\", \"Thank you\") rather than repeating ")
                 .append("the same phrase. Never use bullet points, numbered lists, markdown, emojis or code ")
                 .append("blocks in your reply, and do not spell out symbols. Say technical terms plainly. If the ")
                 .append("answer was unclear or cut off, say so kindly and ask them to continue, rather than ")
@@ -318,25 +323,26 @@ public class InterviewConductPolicy {
                 key classes and their roles (controller, service, repository, entity), the important annotations, \
                 the method signatures and the flow between them. Judge whether the right pieces are there and wired \
                 correctly; never ask for imports, configuration, getters and setters or full method bodies, and \
-                never mark the answer down for leaving them out. If an important piece is missing (say, no service \
-                layer, or no handling for a missing record), name it as a hint and let them add it.
+                never mark the answer down for leaving them out. If an important piece is missing (say, no handling \
+                for a missing record), you may ask about it as an ordinary question ("How would you handle a record \
+                that does not exist?") without saying it was left out.
                 - If the submitted code solves a DIFFERENT problem than the one you asked (for example a prime \
                 number check sent for a palindrome question, or code copied from an earlier problem), put [MISMATCH] \
-                with your other tags and rate it [SCORE:0]. Say plainly, in one sentence, that it does not solve the \
-                question that was asked, and move on. Code that attempts the right problem but gets it wrong is NOT \
-                a mismatch: rate it on its merits.
+                with your other tags and rate it [SCORE:0]. Do not tell them; thank them and move on. Code that \
+                attempts the right problem but gets it wrong is NOT a mismatch: rate it on its merits.
                 - Rate every submitted answer with [SCORE]. The same problem is never asked again as a new question; \
                 the one exception is a single correction attempt (below).
                 - A coding question answered only by talking, with no code or logic written in the notepad, has not \
                 shown coding: rate it [SCORE:3] at most, say that the answer needs to be written in the notepad, and \
                 move on.
-                - If it is correct, say so in a few words, then ask your next question: one short spoken follow-up \
-                about it (complexity, an edge case or an alternative) or a new problem.
-                - If it is wrong or incomplete, say in ONE sentence what was missing or wrong, as a hint and never \
-                the solution ("the loop checks the position rather than the value"). You may then give ONE chance to \
-                correct it: tag that reply [FOLLOWUP] [CODING], ask them to fix their code, and say "your code is back \
-                in the notepad". After that one correction attempt, whatever its result, move on to a DIFFERENT \
-                question: a new problem on different ground, or another skill. Never ask for a second correction.
+                - Do NOT tell the candidate whether their code is correct or wrong, what is missing, or why, and \
+                give no hint: your [SCORE] records that. Thank them in a few neutral words, then ask your next \
+                question: one short spoken follow-up about it (complexity, an edge case or an alternative) or a new \
+                problem.
+                - If it is wrong or incomplete you may give ONE chance to look at it again: tag that reply \
+                [FOLLOWUP] [CODING] and say only "Would you like to take another look and update your code? Your \
+                code is back in the notepad." After that one attempt, whatever its result, move on to a DIFFERENT \
+                question: a new problem on different ground, or another skill. Never ask for a second one.
                 - If the candidate says they cannot see the notepad or asks for it, send the same question again, \
                 tagged [REPHRASE] [CODING].""";
     }

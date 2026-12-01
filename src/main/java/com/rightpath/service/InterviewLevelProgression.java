@@ -252,6 +252,35 @@ public class InterviewLevelProgression {
         return averages;
     }
 
+    /**
+     * The numbers of the questions that count towards each skill in {@link #averageRatings}, numbered as the
+     * transcript numbers them: interviewer turns in order. A question counts towards one skill only.
+     */
+    public Map<String, List<Integer>> questionNumbersBySkill(List<VoiceConversationEntry> entries,
+            List<String> required) {
+        Map<String, List<Integer>> numbers = new LinkedHashMap<>();
+        String skill = null;
+        int number = 0;
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() != ConversationRole.INTERVIEWER) {
+                continue;
+            }
+            number++;
+            boolean followUp = entry.getTurnKind() != null
+                    && entry.getTurnKind() != com.rightpath.enums.TurnKind.NEW_QUESTION;
+            if (entry.getSkill() != null && !entry.getSkill().isBlank()) {
+                String named = canonical(entry.getSkill(), required);
+                skill = named != null ? named : entry.getSkill().trim();
+            } else if (!followUp) {
+                skill = null;
+            }
+            if (skill != null && entry.getLevel() != null) {
+                numbers.computeIfAbsent(skill, s -> new java.util.ArrayList<>()).add(number);
+            }
+        }
+        return numbers;
+    }
+
     public Map<String, String> demonstratedLevels(List<VoiceConversationEntry> entries, List<String> required) {
         Map<String, int[][]> counts = new LinkedHashMap<>(); // skill -> [level][correct, judged]
         String skill = null;
@@ -406,6 +435,44 @@ public class InterviewLevelProgression {
             }
         }
         return null;
+    }
+
+    /**
+     * The skill and level of an interview question the model left untagged, as {skill, level}; either may stay null.
+     * An untagged question showed no difficulty or skill on the results page and counted towards no skill's score.
+     * A follow-up takes them from the question it follows; otherwise the skill is the one the question names.
+     */
+    public static String[] tagsFor(String skill, String level, boolean followUp, String spoken, List<String> required,
+            List<VoiceConversationEntry> before) {
+        if (followUp) {
+            for (int i = before.size() - 1; i >= 0 && (skill == null || level == null); i--) {
+                VoiceConversationEntry entry = before.get(i);
+                if (entry.getRole() == ConversationRole.INTERVIEWER && entry.getSkill() != null) {
+                    skill = skill != null ? skill : entry.getSkill();
+                    level = level != null ? level : entry.getLevel();
+                    break;
+                }
+            }
+        }
+        if (skill == null && spoken != null && required != null) {
+            // The last sentence that asks something: remarks on the previous answer come before it.
+            int question = spoken.lastIndexOf('?');
+            int start = question < 0 ? 0 : Math.max(spoken.lastIndexOf("\n\n", question), 0);
+            String asked = spoken.substring(start).toLowerCase(java.util.Locale.ROOT);
+            for (String candidate : required) {
+                String name = java.util.Arrays.stream(candidate.toLowerCase(java.util.Locale.ROOT).trim().split(" +"))
+                        .map(java.util.regex.Pattern::quote)
+                        .collect(java.util.stream.Collectors.joining(" *"));
+                if (java.util.regex.Pattern.compile("(?<![a-z0-9])" + name + "(?![a-z0-9+#])").matcher(asked).find()
+                        && (skill == null || candidate.length() > skill.length())) {
+                    skill = candidate;
+                }
+            }
+        }
+        if (skill != null && level == null) {
+            level = "BASIC";
+        }
+        return new String[] {skill, level};
     }
 
     static String squash(String value) {
