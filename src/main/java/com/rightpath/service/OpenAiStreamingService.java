@@ -399,6 +399,50 @@ public class OpenAiStreamingService {
     }
 
     /**
+     * The model that writes speech down as it was spoken, each language in its own script, used to catch a word or
+     * two of another language. Whisper cannot: it picks one language for a clip and renders everything in it. Blank
+     * switches the check off.
+     */
+    @Value("${openai.audio.verbatim-model:gpt-4o-transcribe}")
+    private String verbatimModel = "";
+
+    /** The clip written down as spoken, or empty when it could not be. */
+    public String transcribeVerbatim(byte[] audioData, String filename) {
+        if (verbatimModel == null || verbatimModel.isBlank() || audioData == null
+                || audioData.length < MIN_AUDIO_BYTES) {
+            return "";
+        }
+        try {
+            MultipartBody body = new MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("file", filename, RequestBody.create(audioData, MediaType.parse("audio/webm")))
+                    .addFormDataPart("model", verbatimModel)
+                    .addFormDataPart("response_format", "json")
+                    .addFormDataPart("temperature", "0")
+                    .addFormDataPart("prompt", "Write exactly what is said, without translating. English words, "
+                            + "including Indian-accented English, names and technical terms, in English letters. "
+                            + "Words of any other language in that language's own script.")
+                    .build();
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/audio/transcriptions")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .post(body)
+                    .build();
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (!response.isSuccessful() || response.body() == null) {
+                    // Said aloud: with the model unavailable, single words go unnoticed and nothing else shows it.
+                    log.warn("Verbatim transcription with {} failed: {}", verbatimModel, response.code());
+                    return "";
+                }
+                return objectMapper.readTree(response.body().string()).path("text").asText("");
+            }
+        } catch (Exception e) {
+            log.warn("Verbatim transcription failed for {}", filename, e);
+            return "";
+        }
+    }
+
+    /**
      * Whether speech the language check took for another language really was that language, or English spoken with
      * an accent that the speech model wrote out in that language's script.
      *

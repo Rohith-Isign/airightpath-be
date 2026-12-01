@@ -610,7 +610,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         // Waited for here, outside the transaction, so no database connection is held while it runs.
         if (!skipped && sharedState != null) {
             com.rightpath.service.AudioTranscriptionService.awaitLanguageChecks(
-                    sharedState, scheduleId, java.time.Duration.ofSeconds(8));
+                    sharedState, scheduleId, java.time.Duration.ofSeconds(12));
+        }
+
+        // Another language was heard in this answer: it is not accepted, and the same question stays open.
+        if (!skipped && askAgainInEnglish(scheduleId)) {
+            return;
         }
 
         // --- Phase 1: Save candidate answer (same as before) ---
@@ -1203,6 +1208,48 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         } catch (Exception e) {
             log.debug("Could not read the language count for interview {}", scheduleId, e);
             return null;
+        }
+    }
+
+    /** Times one question's answer is sent back for being in another language, before it is taken as it is. */
+    private static final int MAX_ENGLISH_RETRIES = 2;
+
+    static final String ENGLISH_RETRY = "RETRY:Kindly speak in English only. Your answer was not submitted. "
+            + "Please press the mic and answer the same question again in English. Thank you.";
+
+    /**
+     * Sends the answer back when any part of it was heard in another language. It used to be accepted, shown as the
+     * speech model's English translation, scored nothing, and followed by the next question. Limited per question, so
+     * a candidate whose accent is repeatedly mistaken is not held on one question for good: after that the answer is
+     * taken, and the scoring rule for non-English answers applies.
+     */
+    private boolean askAgainInEnglish(Long scheduleId) {
+        if (sharedState == null) {
+            return false;
+        }
+        try {
+            long foreign = sharedState.get(AudioTranscriptionServiceKeys.foreign(scheduleId))
+                    .map(Long::parseLong).orElse(0L);
+            if (foreign == 0 && sharedState.get(
+                    com.rightpath.service.AudioTranscriptionService.languageMixedKey(scheduleId)).isEmpty()) {
+                return false;
+            }
+            CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId).orElse(null);
+            if (schedule == null || schedule.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+                return false;
+            }
+            long attempt = sharedState.increment(
+                    "lang-retry:" + scheduleId + ":" + schedule.getTotalQuestionsAsked(), java.time.Duration.ofHours(3));
+            if (attempt > MAX_ENGLISH_RETRIES) {
+                return false;
+            }
+            clearLanguageCount(scheduleId);
+            log.info("Interview {}: another language heard; answer not accepted (attempt {})", scheduleId, attempt);
+            sendResponseComplete(scheduleId, ENGLISH_RETRY, false);
+            return true;
+        } catch (Exception e) {
+            log.warn("Could not check the language of the answer in interview {}", scheduleId, e);
+            return false;
         }
     }
 

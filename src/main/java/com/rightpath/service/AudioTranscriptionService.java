@@ -47,6 +47,11 @@ public class AudioTranscriptionService {
         return "lang-foreign:" + scheduleId;
     }
 
+    /** Chunks holding even a word of another language. Sends the answer back; does not by itself score it zero. */
+    public static String languageMixedKey(Long scheduleId) {
+        return "lang-mixed:" + scheduleId;
+    }
+
     public static String languageNameKey(Long scheduleId) {
         return "lang-name:" + scheduleId;
     }
@@ -80,6 +85,7 @@ public class AudioTranscriptionService {
     public static void resetLanguageCheck(SharedStateStore state, Long scheduleId) {
         state.delete(languageTotalKey(scheduleId));
         state.delete(languageForeignKey(scheduleId));
+        state.delete(languageMixedKey(scheduleId));
         state.delete(languageNameKey(scheduleId));
         state.delete(languageWarnedKey(scheduleId));
         state.increment(languageGenerationKey(scheduleId), Duration.ofHours(3));
@@ -206,6 +212,26 @@ public class AudioTranscriptionService {
         }
     }
 
+    private static final java.util.Set<Character.UnicodeScript> INDIAN_SCRIPTS = java.util.Set.of(
+            Character.UnicodeScript.TELUGU, Character.UnicodeScript.DEVANAGARI, Character.UnicodeScript.ARABIC,
+            Character.UnicodeScript.TAMIL, Character.UnicodeScript.KANNADA, Character.UnicodeScript.MALAYALAM,
+            Character.UnicodeScript.BENGALI, Character.UnicodeScript.GUJARATI, Character.UnicodeScript.GURMUKHI,
+            Character.UnicodeScript.ORIYA);
+
+    /** Telugu and Hindi words in English letters that are not also English words. */
+    private static final java.util.regex.Pattern ROMANISED = java.util.regex.Pattern.compile(
+            "(?i)\\b(nenu|meeru|chesanu|chestanu|cheppandi|enduku|ippudu|nahin?|matlab|kyunki|mujhe)\\b");
+
+    /** Whether a verbatim transcript holds even one word of another language. */
+    static boolean containsOtherLanguage(String verbatim) {
+        if (verbatim == null || verbatim.isBlank()) {
+            return false;
+        }
+        return verbatim.codePoints().anyMatch(cp -> Character.isLetter(cp)
+                && INDIAN_SCRIPTS.contains(Character.UnicodeScript.of(cp)))
+                || ROMANISED.matcher(verbatim).find();
+    }
+
     /**
      * Listens to a few seconds of an answer still being spoken, only to find out whether it is in English. The
      * answer's own audio arrives minutes later or at the end, too late to stop someone who has switched language
@@ -217,17 +243,31 @@ public class AudioTranscriptionService {
         }
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             String[] found = openAiStreamingService.detectLanguage(audioData, "probe.webm").orElse(null);
-            if (found == null || !clearlyForeign(found)
-                    || !openAiStreamingService.confirmNotEnglish(found[0], found[1], "")) {
+            boolean wholeClip = found != null && clearlyForeign(found)
+                    && openAiStreamingService.confirmNotEnglish(found[0], found[1], "");
+            if (!wholeClip
+                    && !containsOtherLanguage(openAiStreamingService.transcribeVerbatim(audioData, "probe.webm"))) {
                 return;
             }
-            log.info("Interview {}: another language heard while answering (detected as {})", scheduleId, found[0]);
+            log.info("Interview {}: another language heard while answering", scheduleId);
             messagingTemplate.convertAndSend("/topic/interview/" + scheduleId + "/language-warning",
-                    Map.of("language", found[0], "live", true));
+                    Map.of("live", true));
         }, LANGUAGE_CHECKS).exceptionally(e -> {
             log.debug("Language probe failed for interview {}", scheduleId, e);
             return null;
         });
+    }
+
+    /** Notes a chunk that holds even a word of another language, and warns the candidate. */
+    private void countMixed(Long scheduleId, int chunkIndex, String generation, byte[] audioData, String filename) {
+        if (!containsOtherLanguage(openAiStreamingService.transcribeVerbatim(audioData, filename))
+                || !generation.equals(sharedState.get(languageGenerationKey(scheduleId)).orElse("0"))) {
+            return;
+        }
+        sharedState.increment(languageMixedKey(scheduleId), LAST_PUBLISHED_TTL);
+        log.info("Chunk {} for schedule {} holds words of another language", chunkIndex, scheduleId);
+        messagingTemplate.convertAndSend("/topic/interview/" + scheduleId + "/language-warning",
+                Map.of("live", true));
     }
 
     @Async("transcriptionExecutor")
@@ -266,6 +306,7 @@ public class AudioTranscriptionService {
                         .thenCombineAsync(heard, (language, words) -> {
                             if (hasSpeech(words)) {
                                 countLanguage(scheduleId, chunkIndex, generation, language, words);
+                                countMixed(scheduleId, chunkIndex, generation, audioData, filename);
                             } else if (language.isPresent()) {
                                 log.info("Ignored the language check for chunk {} of schedule {}: no words in it "
                                         + "(it guessed {})", chunkIndex, scheduleId, language.get()[0]);
