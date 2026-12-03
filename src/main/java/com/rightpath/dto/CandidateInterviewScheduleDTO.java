@@ -115,6 +115,8 @@ public class CandidateInterviewScheduleDTO {
 	private LocalDateTime deletedAt;
 	private String deletedBy;
 	private String deleteReason;
+	private LocalDateTime movedToStrengthOutAt;
+	private String strengthOutCandidateId;
 
 	public CandidateInterviewScheduleDTO(CandidateInterviewSchedule entity) {
 		this.round = entity.getEffectiveRound().name();
@@ -142,6 +144,8 @@ public class CandidateInterviewScheduleDTO {
 		this.deletedAt = entity.getDeletedAt();
 		this.deletedBy = entity.getDeletedBy();
 		this.deleteReason = entity.getDeleteReason();
+		this.movedToStrengthOutAt = entity.getMovedToStrengthOutAt();
+		this.strengthOutCandidateId = entity.getStrengthOutCandidateId();
 	}
 
 	/**
