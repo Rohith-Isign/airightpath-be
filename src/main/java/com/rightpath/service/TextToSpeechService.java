@@ -99,14 +99,25 @@ public class TextToSpeechService {
     }
 
     /**
-     * Group sentences into batches of up to batchSize for fewer TTS API calls.
+     * Group sentences for progressive TTS streaming: send the opening sentence
+     * on its own when multiple sentences exist so the interviewer starts speaking
+     * immediately, then batch subsequent sentences to keep API overhead low.
      */
     private List<String> batchSentences(List<String> sentences, int batchSize) {
         List<String> batches = new ArrayList<>();
+        if (sentences.isEmpty()) {
+            return batches;
+        }
+        if (sentences.size() > 1) {
+            batches.add(sentences.get(0));
+        }
+
         StringBuilder current = new StringBuilder();
         int count = 0;
+        int startIndex = sentences.size() > 1 ? 1 : 0;
 
-        for (String sentence : sentences) {
+        for (int i = startIndex; i < sentences.size(); i++) {
+            String sentence = sentences.get(i);
             if (count >= batchSize && current.length() > 0) {
                 batches.add(current.toString().trim());
                 current = new StringBuilder();
