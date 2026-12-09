@@ -285,27 +285,18 @@ public class StrengthOutIntegrationService {
 
         if (allCompleted.isEmpty()) {
             throw new IllegalStateException(
-                    "Candidate " + email + " has not completed an L2 or L3 interview for job " + jobPrefix + ".");
+                    "Candidate " + email + " has not completed an L2, L3 or L4 interview for job " + jobPrefix + ".");
         }
 
-        // Keep the latest completed schedule per round, ordered L2_TECHNICAL then L3_BEHAVIORAL
+        // Keep the latest completed schedule per round, ordered L2, L3, L4
         Map<InterviewRound, CandidateInterviewSchedule> bestByRound = new EnumMap<>(InterviewRound.class);
         for (CandidateInterviewSchedule schedule : allCompleted) {
             bestByRound.putIfAbsent(schedule.getEffectiveRound(), schedule);
         }
 
         List<CandidateInterviewSchedule> ordered = new ArrayList<>();
-        if (bestByRound.containsKey(InterviewRound.L2_TECHNICAL)) {
-            ordered.add(bestByRound.get(InterviewRound.L2_TECHNICAL));
-        }
-        if (bestByRound.containsKey(InterviewRound.L3_BEHAVIORAL)) {
-            ordered.add(bestByRound.get(InterviewRound.L3_BEHAVIORAL));
-        }
-        for (Map.Entry<InterviewRound, CandidateInterviewSchedule> entry : bestByRound.entrySet()) {
-            if (entry.getKey() != InterviewRound.L2_TECHNICAL && entry.getKey() != InterviewRound.L3_BEHAVIORAL) {
-                ordered.add(entry.getValue());
-            }
-        }
+        // EnumMap iterates in declaration order, which is the pipeline order.
+        ordered.addAll(bestByRound.values());
         return ordered;
     }
 
@@ -331,7 +322,7 @@ public class StrengthOutIntegrationService {
         }
         scheduleRepository.save(schedule);
 
-        String roundTag = schedule.getEffectiveRound() == InterviewRound.L3_BEHAVIORAL ? "L3" : "L2";
+        String roundTag = schedule.getEffectiveRound().shortName();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("scheduleId", schedule.getId());
         result.put("email", schedule.getEmail());
@@ -552,7 +543,7 @@ public class StrengthOutIntegrationService {
                 collectSkills(jobPost, evaluation)
         );
 
-        String roundShort = schedule.getEffectiveRound() == InterviewRound.L3_BEHAVIORAL ? "L3" : "L2";
+        String roundShort = schedule.getEffectiveRound().shortName();
         String roundDisplay = schedule.getEffectiveRound().getDisplayName();
 
         // Full Interview Result Payload (L2 Technical or L3 Behavioural)

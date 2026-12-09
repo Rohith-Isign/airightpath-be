@@ -96,13 +96,16 @@ public class JobPromptServiceImpl implements JobPromptService {
 		// Otherwise the round-agnostic prompt, which is all a job configured
 		// before rounds existed has — and what the console's "Interview
 		// (shared)" tab writes.
-		var sharedPrompt = jobPromptRepository.findByJobPrefixAndPromptTypeAndPromptStage(
-				jobPrefix, PromptType.INTERVIEW, stage);
+		// Only L2 uses it: the shared prompt is the technical screen every older job was set up with, and handing it
+		// to L3 would make the advanced round a repeat of L2, and to L4 would turn the managerial round technical.
+		var sharedPrompt = resolved == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+				? jobPromptRepository.findByJobPrefixAndPromptTypeAndPromptStage(jobPrefix, PromptType.INTERVIEW, stage)
+				: java.util.Optional.<com.rightpath.entity.JobPrompt>empty();
 		if (sharedPrompt.isPresent()) {
 			return sharedPrompt.get().getPrompt();
 		}
 
-		// Last, the built-in default for this round: the L3 round gets the behavioural prompt, not the
+		// Last, the built-in default for this round: each round gets its own default, not the
 		// technical one. Only a slot with no default, or one that failed to load, comes up empty. SUMMARY then
 		// reads as "grade with the built-in criteria only"; START refuses, because swallowing it would hand the
 		// interviewer a null system prompt and it would interview with no instructions at all.

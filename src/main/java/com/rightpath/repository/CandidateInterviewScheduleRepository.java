@@ -43,6 +43,10 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 	// Timeout: find stale in-progress interviews
 	List<CandidateInterviewSchedule> findByAttemptStatusAndStartedAtBefore(AttemptStatus attemptStatus, LocalDateTime cutoff);
 	
+	/** Every interview a candidate has for a job, newest first, whatever its round. */
+	List<CandidateInterviewSchedule> findByJobPrefixAndEmailIgnoreCaseOrderByAssignedAtDesc(
+	        String jobPrefix, String email);
+
 	Optional<CandidateInterviewSchedule> findTopByJobPrefixAndEmailOrderByAssignedAtDesc(
 	        String jobPrefix, String email);
 

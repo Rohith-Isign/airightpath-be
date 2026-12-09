@@ -51,6 +51,18 @@ public class InterviewLevelProgression {
     private int questionsPerLevel = 5;
 
     /** The share of a level's questions that must be answered correctly to pass it: 0.6 is 3 of 5. */
+    /**
+     * The highest level a skill is taken to. L2 is the basic-to-intermediate round, so it stops at Intermediate; the
+     * deeper levels belong to L3. The field default keeps the full ladder for anything built without the property.
+     */
+    @Value("${interview.l2.top-level:INTERMEDIATE}")
+    private String topLevel = "EXPERT";
+
+    private int topIndex() {
+        int index = LEVELS.indexOf(topLevel == null ? "" : topLevel.trim().toUpperCase(java.util.Locale.ROOT));
+        return index < 0 ? LEVELS.size() - 1 : index;
+    }
+
     @Value("${interview.level.pass-ratio:0.6}")
     private double passRatio = 0.6;
 
@@ -85,6 +97,8 @@ public class InterviewLevelProgression {
         int misses;
         boolean stopped;
         boolean finished;
+        /** Index of the last level this skill is taken to. */
+        int top = LEVELS.size() - 1;
 
         public String currentLevel() {
             return LEVELS.get(current);
@@ -92,7 +106,7 @@ public class InterviewLevelProgression {
 
         /** The highest level passed, or null when not even Basic has been. */
         public String highestPassed() {
-            int passed = finished ? LEVELS.size() - 1 : current - 1;
+            int passed = finished ? top : current - 1;
             return passed >= 0 ? LEVELS.get(passed) : null;
         }
 
@@ -161,7 +175,11 @@ public class InterviewLevelProgression {
             if (!skipped && entry.getAnswerScore() == null) {
                 continue; // Not rated yet: the rating arrives with the next reply.
             }
-            SkillState state = skills.computeIfAbsent(skill != null ? skill : topic, t -> new SkillState());
+            SkillState state = skills.computeIfAbsent(skill != null ? skill : topic, t -> {
+                SkillState created = new SkillState();
+                created.top = topIndex();
+                return created;
+            });
             if (state.stopped || state.finished) {
                 continue;
             }
@@ -191,7 +209,7 @@ public class InterviewLevelProgression {
             if (state.misses > missesAllowed()) {
                 state.stopped = true;
             } else if (state.asked >= Math.max(1, questionsPerLevel) && state.passes >= passesNeeded()) {
-                if (state.current == LEVELS.size() - 1) {
+                if (state.current >= state.top) {
                     state.finished = true;
                 } else {
                     state.current++;
@@ -352,7 +370,7 @@ public class InterviewLevelProgression {
         skills.forEach((skill, state) -> {
             sb.append("- ").append(skill).append(": ");
             if (state.finished) {
-                sb.append("EXPERT passed. Finished: do not ask more about it.");
+                sb.append(LEVELS.get(state.top)).append(" passed. Finished: do not ask more about it.");
             } else if (state.stopped) {
                 String passed = state.highestPassed();
                 sb.append("stopped at ").append(state.currentLevel()).append(" (")

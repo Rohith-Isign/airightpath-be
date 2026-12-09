@@ -47,12 +47,12 @@ class RoundScopedCategoriesTest {
     @Test
     @DisplayName("a round's own list wins over the shared one")
     void roundListWins() {
-        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L3_BEHAVIORAL))
+        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L4_MANAGERIAL))
                 .thenReturn(List.of(category("Ownership", 60), category("Teamwork", 40)));
         when(repository.findAllByJobPrefixAndRoundIsNull(JOB))
                 .thenReturn(List.of(category("Technical Skills", 100)));
 
-        assertThat(names(formatter.getCategories(JOB, InterviewRound.L3_BEHAVIORAL)))
+        assertThat(names(formatter.getCategories(JOB, InterviewRound.L4_MANAGERIAL)))
                 .containsExactly("Ownership", "Teamwork");
     }
 
@@ -71,12 +71,12 @@ class RoundScopedCategoriesTest {
     @Test
     @DisplayName("lists are never merged — weights that total 100 must stay totalling 100")
     void listsAreNotMerged() {
-        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L3_BEHAVIORAL))
+        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L4_MANAGERIAL))
                 .thenReturn(List.of(category("Ownership", 100)));
         when(repository.findAllByJobPrefixAndRoundIsNull(JOB))
                 .thenReturn(List.of(category("Technical Skills", 100)));
 
-        List<EvaluationCategory> resolved = formatter.getCategories(JOB, InterviewRound.L3_BEHAVIORAL);
+        List<EvaluationCategory> resolved = formatter.getCategories(JOB, InterviewRound.L4_MANAGERIAL);
 
         assertThat(resolved).hasSize(1);
         assertThat(resolved.stream().mapToDouble(EvaluationCategory::getWeight).sum()).isEqualTo(100);
@@ -85,10 +85,10 @@ class RoundScopedCategoriesTest {
     @Test
     @DisplayName("an unconfigured behavioural round is scored on behavioural categories")
     void behaviouralDefaultsAreBehavioural() {
-        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L3_BEHAVIORAL)).thenReturn(List.of());
+        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L4_MANAGERIAL)).thenReturn(List.of());
         when(repository.findAllByJobPrefixAndRoundIsNull(JOB)).thenReturn(List.of());
 
-        List<String> resolved = names(formatter.getCategories(JOB, InterviewRound.L3_BEHAVIORAL));
+        List<String> resolved = names(formatter.getCategories(JOB, InterviewRound.L4_MANAGERIAL));
 
         // The five the brief asks for, however they are worded.
         assertThat(resolved).anyMatch(n -> n.contains("Communication"));
@@ -125,7 +125,7 @@ class RoundScopedCategoriesTest {
         // The grader is handed these as percentages and multiplies the scores by
         // them. A set that totals 90 quietly marks every candidate down.
         when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L2_TECHNICAL)).thenReturn(List.of());
-        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L3_BEHAVIORAL)).thenReturn(List.of());
+        when(repository.findAllByJobPrefixAndRound(JOB, InterviewRound.L4_MANAGERIAL)).thenReturn(List.of());
         when(repository.findAllByJobPrefixAndRoundIsNull(JOB)).thenReturn(List.of());
 
         for (InterviewRound round : InterviewRound.values()) {

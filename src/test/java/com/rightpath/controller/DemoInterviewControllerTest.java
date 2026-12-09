@@ -64,9 +64,9 @@ class DemoInterviewControllerTest {
 	void l3ScriptHasNoCodingTurn() throws Exception {
 		when(tts.generateTTSBase64(anyString())).thenReturn(null);
 
-		mvc.perform(get("/api/interview/demo/script").param("round", "L3_BEHAVIORAL").accept(MediaType.APPLICATION_JSON))
+		mvc.perform(get("/api/interview/demo/script").param("round", "L4_MANAGERIAL").accept(MediaType.APPLICATION_JSON))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.round").value("L3_BEHAVIORAL"))
+				.andExpect(jsonPath("$.round").value("L4_MANAGERIAL"))
 				.andExpect(jsonPath("$.questions", hasSize(2)))
 				.andExpect(jsonPath("$.questions[0].isCoding").value(false))
 				.andExpect(jsonPath("$.questions[1].isCoding").value(false));

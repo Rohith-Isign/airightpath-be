@@ -37,7 +37,22 @@ public class EvaluationCategoryFormatter {
                     "Sound reasoning, and whether conclusions follow from what was said")
     );
 
+    /** L3, the advanced technical round: the same technical areas, pitched at depth, plus fit for the role. */
     private static final List<DefaultCategory> L3_DEFAULTS = List.of(
+            new DefaultCategory("Advanced Technical Knowledge", 30,
+                    "Depth, internals and trade-offs in the technologies this role needs, beyond the basics"),
+            new DefaultCategory("Coding & Implementation", 30,
+                    "Correctness, edge cases, complexity and structure of the code or logic written in the notepad"),
+            new DefaultCategory("System Design & Architecture", 15,
+                    "Design choices, scalability, reliability and failure handling at the level the role needs"),
+            new DefaultCategory("Problem Solving", 15,
+                    "Analytical thinking, debugging and how an unfamiliar problem is approached and broken down"),
+            new DefaultCategory("Role Suitability", 10,
+                    "How well the depth shown matches what this job description and experience level require")
+    );
+
+    /** L4, the managerial round (the old behavioural round). */
+    private static final List<DefaultCategory> L4_DEFAULTS = List.of(
             new DefaultCategory("Communication", 22,
                     "Clarity, listening, and pitching an explanation at the person hearing it"),
             new DefaultCategory("Ownership", 20,
@@ -53,7 +68,11 @@ public class EvaluationCategoryFormatter {
     );
 
     private static List<DefaultCategory> defaultsFor(InterviewRound round) {
-        return InterviewRound.orDefault(round) == InterviewRound.L3_BEHAVIORAL ? L3_DEFAULTS : L2_DEFAULTS;
+        return switch (InterviewRound.orDefault(round)) {
+            case L3_ADVANCED_TECHNICAL -> L3_DEFAULTS;
+            case L4_MANAGERIAL -> L4_DEFAULTS;
+            default -> L2_DEFAULTS;
+        };
     }
 
     public EvaluationCategoryFormatter(EvaluationCategoryRepository evaluationCategoryRepository) {
@@ -125,7 +144,7 @@ public class EvaluationCategoryFormatter {
 
         // Technical round only: how far the candidate got in each area, and whether their resume showed it. A
         // behavioural round has no levels, so asking for them there would produce invented ones.
-        String levelFields = round == InterviewRound.L2_TECHNICAL
+        String levelFields = InterviewRound.orDefault(round) == InterviewRound.L2_TECHNICAL
                 ? ", \"highestLevel\": \"<NONE | BASIC | INTERMEDIATE | ADVANCED | EXPERT>\", \"mapped\": <true | false>"
                 : "";
 

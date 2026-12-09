@@ -93,7 +93,7 @@ public class CandidateInterviewScheduleDTO {
 	    private LocalDate questionsToDate;
 
 	/**
-	 * Which interview this was — {@code L2_TECHNICAL} or {@code L3_BEHAVIORAL}.
+	 * Which interview this was — {@code L2_TECHNICAL}, {@code L3_ADVANCED_TECHNICAL} or {@code L4_MANAGERIAL}.
 	 *
 	 * <p>Always populated, including for schedules written before the column
 	 * existed: those read as the default round rather than null, so a results
