@@ -89,6 +89,11 @@ rightpath:
         audience: rightpath-web
         access-ttl-minutes: 10
         clock-skew-seconds: 60
+      # Access token cookie: HttpOnly is always on (see AccessCookieFactory).
+      # Local HTTP dev cannot send Secure cookies over plain http://.
+      access:
+        cookie-secure: false
+        cookie-samesite: Lax
       refresh:
         ttl-days: 14
         cookie-name: refresh_token
