@@ -222,6 +222,13 @@ public class CandidateInterviewSchedule {
 	@Column(columnDefinition = "TEXT")
 	private String deleteReason;
 
+	/** Timestamp when this L2 interview profile/result was pushed to StrengthOut. */
+	private LocalDateTime movedToStrengthOutAt;
+
+	/** Candidate profile UUID returned by StrengthOut upon sync. */
+	@Column(name = "strengthout_candidate_id", length = 64)
+	private String strengthOutCandidateId;
+
 	/** True while this result still counts. */
 	public boolean isDeleted() {
 		return deletedAt != null;

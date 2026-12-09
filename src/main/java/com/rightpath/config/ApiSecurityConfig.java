@@ -84,6 +84,9 @@ public class ApiSecurityConfig {
 
 			// Runs code on this server: signed in AND allowed to run code, not just any valid token.
 			.requestMatchers("/api/compile/**", "/api/compiler/run").hasAuthority("COMPILER_RUN")
+
+			// Service-to-service recording resolver for StrengthOut (verified via X-RightPath-Key header in controller).
+			.requestMatchers(HttpMethod.GET, "/api/integrations/strengthout/recordings/**").permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(apiJwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 

@@ -307,3 +307,8 @@ springdoc:
     operationsSorter: method
     tagsSorter: alpha
     display-request-duration: true
+
+integrations:
+  strengthout:
+    base-url: ${STRENGHTOUT_BASE_URL:http://localhost:8080}
+    api-key: ${STRENGHTOUT_API_KEY:rightpath_secret_key_2026}
