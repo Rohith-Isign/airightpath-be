@@ -98,5 +98,12 @@ public interface StorageService {
 
 	/** Throw away a started upload that will not be finished. */
 	void abortMultipartUpload(String containerName, String fileName, String uploadId);
-	 
+
+	/**
+	 * Checks whether at least one uploaded part exists in storage for this multipart upload.
+	 * Defaults to true when not implemented so empty-abort logic never discards parts on fallback storage.
+	 */
+	default boolean hasUploadedParts(String containerName, String fileName, String uploadId) {
+		return true;
+	}
 }

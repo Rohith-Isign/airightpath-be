@@ -447,13 +447,33 @@ public class InterviewController {
 	private com.rightpath.service.ExamSessionLock examSessionLock;
 	
 	
+	private void requireCandidateOrAdmin(Long scheduleId,
+			org.springframework.security.core.Authentication authentication) {
+		if (authentication == null || authentication.getName() == null) {
+			return;
+		}
+		boolean isAdmin = authentication.getAuthorities().stream()
+				.anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "INTERVIEW_ASSIGN".equals(a.getAuthority()));
+		if (isAdmin) {
+			return;
+		}
+		boolean owned = scheduleRepo.findById(scheduleId)
+				.map(s -> s.getEmail() != null && s.getEmail().equalsIgnoreCase(authentication.getName()))
+				.orElseGet(() -> scheduleRepo.findByIdAndEmail(scheduleId, authentication.getName()).isPresent());
+		if (!owned) {
+			log.warn("Unauthorized interview access: user {} attempted schedule {}", authentication.getName(), scheduleId);
+			throw new org.springframework.security.access.AccessDeniedException(
+					"Interview " + scheduleId + " is not assigned to the authenticated candidate");
+		}
+	}
+
 	@PostMapping("/voice/{id}/end")
 	@PreAuthorize("hasAuthority('INTERVIEW_ANSWER')")
 	public ResponseEntity<?> endVoiceInterview(@PathVariable Long id,
 			@RequestParam(value = "sessionId", required = false) String sessionId,
+			@RequestParam(value = "reason", required = false) String reason,
 			org.springframework.security.core.Authentication authentication) {
-		// Only the candidate the interview belongs to may end it. There was no check at all: any signed-in candidate
-		// could end anyone's interview by its id.
+		// Only the candidate the interview belongs to may end it.
 		var owned = scheduleRepo.findByIdAndEmail(id, authentication.getName());
 		if (owned.isEmpty()) {
 			log.warn("End refused: interview {} is not assigned to {}", id, authentication.getName());
@@ -466,26 +486,47 @@ public class InterviewController {
 			log.warn("End refused for interview {}: sent from a window that has been replaced", id);
 			return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).build();
 		}
-		log.info("Voice interview {} end requested", id);
-		voiceInterviewService.endVoiceInterview(id);
+		com.rightpath.enums.CompletionReason completionReason = parseCompletionReason(reason);
+		log.info("Voice interview {} end requested (reason={})", id, completionReason);
+		voiceInterviewService.endVoiceInterview(id, completionReason);
+		if (sessionId != null && !sessionId.isBlank()) {
+			examSessionLock.release(com.rightpath.service.ExamSessionLock.INTERVIEW, id, sessionId);
+		}
 		return ResponseEntity.ok().build();
+	}
+
+	private com.rightpath.enums.CompletionReason parseCompletionReason(String reason) {
+		if (reason == null || reason.isBlank()) {
+			return com.rightpath.enums.CompletionReason.CANDIDATE_ENDED;
+		}
+		return switch (reason.trim().toUpperCase()) {
+			case "TIMEOUT", "TIME_UP" -> com.rightpath.enums.CompletionReason.TIMEOUT;
+			case "MAX_SKIPS", "NO_RESPONSE", "INACTIVITY" -> com.rightpath.enums.CompletionReason.MAX_SKIPS;
+			default -> com.rightpath.enums.CompletionReason.CANDIDATE_ENDED;
+		};
 	}
 
 	@GetMapping("/voice/{id}/status")
 	@PreAuthorize("hasAuthority('INTERVIEW_START')")
-	public ResponseEntity<VoiceSessionStatus> getVoiceInterviewStatus(@PathVariable Long id) {
+	public ResponseEntity<VoiceSessionStatus> getVoiceInterviewStatus(@PathVariable Long id,
+			org.springframework.security.core.Authentication authentication) {
+		requireCandidateOrAdmin(id, authentication);
 		return ResponseEntity.ok(voiceInterviewService.getSessionStatus(id));
 	}
 
 	@GetMapping("/voice/{id}/evaluation")
 	@PreAuthorize("hasAuthority('INTERVIEW_START')")
-	public ResponseEntity<VoiceEvaluationResult> getVoiceEvaluation(@PathVariable Long id) {
+	public ResponseEntity<VoiceEvaluationResult> getVoiceEvaluation(@PathVariable Long id,
+			org.springframework.security.core.Authentication authentication) {
+		requireCandidateOrAdmin(id, authentication);
 		return ResponseEntity.ok(voiceInterviewService.getEvaluation(id));
 	}
 
 	@GetMapping("/voice/{scheduleId}/resume")
 	@PreAuthorize("hasAuthority('INTERVIEW_START')")
-	public ResponseEntity<ResumeResponse> resumeVoiceInterview(@PathVariable Long scheduleId) {
+	public ResponseEntity<ResumeResponse> resumeVoiceInterview(@PathVariable Long scheduleId,
+			org.springframework.security.core.Authentication authentication) {
+		requireCandidateOrAdmin(scheduleId, authentication);
 		log.info("Voice interview {} resume requested", scheduleId);
 		return ResponseEntity.ok(voiceInterviewService.resumeInterview(scheduleId));
 	}

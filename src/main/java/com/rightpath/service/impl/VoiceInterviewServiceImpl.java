@@ -437,18 +437,27 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             recordSessionTakeover(schedule);
         }
 
+        // Refuse restarting an interview that has already been submitted/closed.
+        if (schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+            if (examSessionLock != null) {
+                examSessionLock.release(com.rightpath.service.ExamSessionLock.INTERVIEW, schedule.getId(), sessionId);
+            }
+            log.info("Refusing start/resume for already-completed interview {} ({})", schedule.getId(), email);
+            throw new IllegalStateException("This interview has already been submitted and cannot be restarted.");
+        }
+
         // Resume, rather than silently restart.
-        //
-        // This branch was an empty placeholder, so an interview already under
-        // way fell through to the code below: the question count went back to
-        // zero while the turns already recorded stayed where they were. The
-        // model was then handed a transcript of the earlier attempt and opened
-        // with "let's start again", and the budget no longer matched the
-        // record — 20 more questions on top of however many had been asked.
-        //
-        // Resuming hands back the question they were on and leaves the
-        // transcript and the count exactly as they are.
         if (schedule.getAttemptStatus() == AttemptStatus.IN_PROGRESS) {
+            LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+            LocalDateTime expiry = expiryOf(schedule);
+            if (expiry != null && nowUtc.isAfter(expiry)) {
+                log.warn("Interview {} cannot be resumed because duration limit {} has passed", schedule.getId(), expiry);
+                finalizeTimedOutInterview(schedule);
+                if (examSessionLock != null) {
+                    examSessionLock.release(com.rightpath.service.ExamSessionLock.INTERVIEW, schedule.getId(), sessionId);
+                }
+                throw new IllegalStateException("The time limit for this interview has expired.");
+            }
             log.info("Resuming interview {} for {}", schedule.getId(), email);
 
             String question = resumeQuestion(schedule);
@@ -466,8 +475,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     // The original deadline, not a fresh one. A refresh used
                     // to restart the browser's countdown from the full
                     // duration, so reloading was a way to buy another hour.
-                    .expiresAt(expiryOf(schedule))
+                    .expiresAt(expiry)
                     .startedAt(schedule.getStartedAt())
+                    .serverTime(nowUtc)
                     .build();
         }
 
@@ -567,34 +577,121 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 // actually ends the interview cannot disagree.
                 .expiresAt(expiryOf(schedule))
                 .startedAt(schedule.getStartedAt())
+                .serverTime(LocalDateTime.now(ZoneOffset.UTC))
                 .build();
+    }
+
+    /** Atomically finalizes an active session that exceeded its allowed time window. */
+    private void finalizeTimedOutInterview(CandidateInterviewSchedule schedule) {
+        LocalDateTime endedAt = endOfActivity(schedule);
+        int updated = scheduleRepo.markCompletedIfInProgress(
+                schedule.getId(), endedAt, CompletionReason.TIMEOUT);
+        if (updated > 0) {
+            advanceApplicationAfterInterview(schedule);
+            triggerEvaluationAfterCommit(schedule.getId());
+        }
+    }
+
+    private void triggerEvaluationAfterCommit(Long scheduleId) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            evaluationService.triggerEvaluationAsync(scheduleId);
+                        }
+                    });
+        } else {
+            evaluationService.triggerEvaluationAsync(scheduleId);
+        }
     }
 
     @Override
     @Transactional
     public ResumeResponse resumeInterview(Long scheduleId) {
-        return scheduleRepo.findByIdAndAttemptStatus(scheduleId, AttemptStatus.IN_PROGRESS)
-                .map(schedule -> {
-                    List<VoiceConversationEntry> entries = entryRepository
-                            .findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId).orElse(null);
 
-                    List<ResumeResponse.ConversationEntryDTO> history = entries.stream()
-                            .map(e -> ResumeResponse.ConversationEntryDTO.builder()
-                                    .role(e.getRole().name().toLowerCase())
-                                    .content(e.getContent())
-                                    .timestamp(e.getTimestamp().toString())
-                                    .build())
-                            .toList();
+        if (schedule == null || schedule.isDeleted()) {
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .reason("NOT_FOUND")
+                    .serverTime(nowUtc)
+                    .build();
+        }
 
-                    return ResumeResponse.builder()
-                            .hasActiveSession(true)
-                            .scheduleId(scheduleId)
-                            .currentQuestionIndex(schedule.getTotalQuestionsAsked())
-                            .warningCount(schedule.getWarningCount())
-                            .conversationHistory(history)
-                            .build();
-                })
-                .orElse(ResumeResponse.builder().hasActiveSession(false).build());
+        if (schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+            String reason = schedule.getCompletionReason() == CompletionReason.TIMEOUT
+                    ? "TIME_EXPIRED"
+                    : "ALREADY_COMPLETED";
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(AttemptStatus.COMPLETED.name())
+                    .completionReason(schedule.getCompletionReason() != null
+                            ? schedule.getCompletionReason().name()
+                            : null)
+                    .reason(reason)
+                    .startedAt(schedule.getStartedAt())
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        if (schedule.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(schedule.getAttemptStatus().name())
+                    .reason("NOT_STARTED")
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        LocalDateTime expiry = expiryOf(schedule);
+        if (expiry != null && nowUtc.isAfter(expiry)) {
+            finalizeTimedOutInterview(schedule);
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(AttemptStatus.COMPLETED.name())
+                    .completionReason(CompletionReason.TIMEOUT.name())
+                    .reason("TIME_EXPIRED")
+                    .startedAt(schedule.getStartedAt())
+                    .expiresAt(expiry)
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        List<VoiceConversationEntry> entries = entryRepository
+                .findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
+
+        List<ResumeResponse.ConversationEntryDTO> history = entries.stream()
+                .map(e -> ResumeResponse.ConversationEntryDTO.builder()
+                        .role(e.getRole().name().toLowerCase())
+                        .content(e.getContent())
+                        .timestamp(e.getTimestamp() != null ? e.getTimestamp().toString() : null)
+                        .codeContent(e.getCodeContent())
+                        .codeLanguage(e.getCodeLanguage())
+                        .codeOutput(e.getCodeOutput())
+                        .turnKind(e.getTurnKind() != null ? e.getTurnKind().name() : null)
+                        .build())
+                .toList();
+
+        return ResumeResponse.builder()
+                .hasActiveSession(true)
+                .scheduleId(scheduleId)
+                .currentQuestionIndex(schedule.getTotalQuestionsAsked())
+                .warningCount(schedule.getWarningCount())
+                .interviewerName(schedule.getInterviewerName())
+                .startedAt(schedule.getStartedAt())
+                .expiresAt(expiry)
+                .serverTime(nowUtc)
+                .attemptStatus(AttemptStatus.IN_PROGRESS.name())
+                .conversationHistory(history)
+                .build();
     }
 
 	
@@ -956,8 +1053,13 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             boolean assessmentTurn = !finished && !parsed.closing() && !isClosingQuestion(spoken) && !resumeQuestion
                     && introductionReask == null && !inviteQuestion && !closingAsked && !moreQuestionsWelcome;
 
-            transactionTemplate.execute(status -> {
+            boolean persisted = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId).orElseThrow();
+                if (s.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+                    log.warn("Skipping Phase 2 persistence for interview {}: status changed to {} while generating reply",
+                            scheduleId, s.getAttemptStatus());
+                    return Boolean.FALSE;
+                }
 
                 // The rating arrives one turn late: the model judges an answer in
                 // the reply it gives to it. Written back onto the answer it is
@@ -1032,8 +1134,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     recordTurnKind(s, turn.turnKind());
                 }
                 scheduleRepo.save(s);
-                return null;
-            });
+                return Boolean.TRUE;
+            }));
+
+            if (!persisted) {
+                return;
+            }
 
             sendResponseComplete(scheduleId, spoken, finished, parsed.closing() ? "ai_closed" : "question_limit",
                     turn.turnKind(), mismatchFlagged.get(), answerNotEnglish);
@@ -2183,32 +2289,23 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found: " + scheduleId));
 
-        if (reason != CompletionReason.CANDIDATE_ENDED && schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+        if (schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+            log.info("Interview {} is already completed ({}); ignoring duplicate end request ({})",
+                    scheduleId, schedule.getCompletionReason(), reason);
             return;
         }
 
-        schedule.setAttemptStatus(AttemptStatus.COMPLETED);
-        schedule.setEndedAt(LocalDateTime.now(java.time.ZoneOffset.UTC));
-        schedule.setCompletionReason(reason);
-        scheduleRepo.save(schedule);
-        advanceApplicationAfterInterview(schedule);
-
-        // Fire-and-forget async evaluation generation, once this has committed.
-        // Started from inside the transaction it could read the schedule before
-        // COMPLETED was visible — and then save that older state back.
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            evaluationService.triggerEvaluationAsync(scheduleId);
-                        }
-                    });
-        } else {
-            evaluationService.triggerEvaluationAsync(scheduleId);
+        // Atomic transition ensures concurrent clicks / timeout sweeps never run completion or evaluation twice.
+        int updated = scheduleRepo.markCompletedIfInProgress(
+                scheduleId, LocalDateTime.now(ZoneOffset.UTC), reason);
+        if (updated == 0) {
+            log.info("Interview {} already transitioned concurrently; skipping duplicate completion", scheduleId);
+            return;
         }
+        advanceApplicationAfterInterview(schedule);
+        triggerEvaluationAfterCommit(scheduleId);
 
-        log.info("Voice interview {} ended", scheduleId);
+        log.info("Voice interview {} ended (reason={})", scheduleId, reason);
     }
 
     @Override
@@ -2259,6 +2356,11 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 .totalQuestionsAsked(schedule.getTotalQuestionsAsked())
                 .warningCount(schedule.getWarningCount())
                 .startedAt(schedule.getStartedAt())
+                .expiresAt(expiryOf(schedule))
+                .serverTime(LocalDateTime.now(ZoneOffset.UTC))
+                .completionReason(schedule.getCompletionReason() != null
+                        ? schedule.getCompletionReason().name()
+                        : null)
                 .interviewerName(schedule.getInterviewerName())
                 .build();
     }
@@ -2276,45 +2378,63 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @SchedulerLock(name = "enforceInterviewTimeouts", lockAtLeastFor = "PT2M", lockAtMostFor = "PT10M")
     @Transactional
     public void enforceInterviewTimeouts() {
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
         // With a time limit set, that is the cutoff. With none, only an interview open for the abandonment period is
         // closed, and that is a clean-up of sessions nobody is in, not a clock on a real interview.
         LocalDateTime cutoff = maxDurationMinutes > 0
-                ? LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(maxDurationMinutes)
-                : LocalDateTime.now(java.time.ZoneOffset.UTC).minusHours(abandonedAfterHours);
-        List<CandidateInterviewSchedule> staleInterviews =
-                scheduleRepo.findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff);
+                ? nowUtc.minusMinutes(maxDurationMinutes)
+                : nowUtc.minusHours(abandonedAfterHours);
+        List<CandidateInterviewSchedule> staleInterviews = new java.util.ArrayList<>(
+                scheduleRepo.findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff));
 
+        LocalDateTime nowBiz = businessSchedule != null ? businessSchedule.now() : nowUtc;
+        LocalDateTime assignedCutoff = nowBiz.minusHours(Math.max(1, abandonedAfterHours));
+        for (CandidateInterviewSchedule unanchored : scheduleRepo.findByAttemptStatusAndStartedAtIsNull(AttemptStatus.IN_PROGRESS)) {
+            if (unanchored.getAssignedAt() != null && unanchored.getAssignedAt().isBefore(assignedCutoff)) {
+                staleInterviews.add(unanchored);
+            }
+        }
+
+        List<Long> timedOutIds = new java.util.ArrayList<>();
         for (CandidateInterviewSchedule schedule : staleInterviews) {
             log.warn("Auto-completing stale interview {} (started at {})", schedule.getId(), schedule.getStartedAt());
-            schedule.setAttemptStatus(AttemptStatus.COMPLETED);
-            // The moment it was actually over, not the moment this sweep
-            // happened to notice.
-            //
-            // This stamped `now`, so the recorded length was however long the
-            // row sat unclosed — the sweep runs every five minutes, but an
-            // application restart or an overnight outage leaves it far longer.
-            // One real interview was recorded as 774 minutes: an hour of
-            // interview and twelve hours of nobody looking. The duration is
-            // read as "time in interview" on the result screen and summed
-            // across sittings, so a single stale row made the whole candidate
-            // look absurd.
-            schedule.setEndedAt(endOfActivity(schedule));
-            schedule.setCompletionReason(CompletionReason.TIMEOUT);
-            scheduleRepo.save(schedule);
-            advanceApplicationAfterInterview(schedule);
-
-            // Try to generate evaluation
-            try {
-                evaluationService.triggerEvaluationAsync(schedule.getId());
-            } catch (Exception e) {
-                log.error("Failed to trigger evaluation for timed-out interview {}", schedule.getId(), e);
+            LocalDateTime endedAt = endOfActivity(schedule);
+            int updated = scheduleRepo.markCompletedIfInProgress(
+                    schedule.getId(), endedAt, CompletionReason.TIMEOUT);
+            if (updated == 0) {
+                continue;
             }
+            advanceApplicationAfterInterview(schedule);
+            timedOutIds.add(schedule.getId());
 
             // Notify client if still connected
             messagingTemplate.convertAndSend(
                     "/topic/interview/" + schedule.getId() + "/response-complete",
                     Map.of("isComplete", true, "terminated", true, "reason", "Interview timed out")
             );
+        }
+
+        if (!timedOutIds.isEmpty()) {
+            Runnable triggerAll = () -> {
+                for (Long timedOutId : timedOutIds) {
+                    try {
+                        evaluationService.triggerEvaluationAsync(timedOutId);
+                    } catch (Exception e) {
+                        log.error("Failed to trigger evaluation for timed-out interview {}", timedOutId, e);
+                    }
+                }
+            };
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                triggerAll.run();
+                            }
+                        });
+            } else {
+                triggerAll.run();
+            }
         }
     }
 
