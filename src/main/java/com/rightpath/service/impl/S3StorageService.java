@@ -280,6 +280,28 @@ public class S3StorageService implements StorageService {
     }
 
     @Override
+    public boolean hasUploadedParts(String prefix, String fileName, String uploadId) {
+        validateInputs(prefix, fileName);
+        String key = prefix + "/" + fileName;
+        try {
+            ListPartsResponse response = s3Client.listParts(ListPartsRequest.builder()
+                    .bucket(bucketName)
+                    .key(key)
+                    .uploadId(uploadId)
+                    .maxParts(1)
+                    .build());
+            return response.parts() != null && !response.parts().isEmpty();
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404 || (e.awsErrorDetails() != null
+                    && "NoSuchUpload".equals(e.awsErrorDetails().errorCode()))) {
+                return false;
+            }
+            throw new StorageException(
+                    "Failed to inspect multipart parts in S3 [bucket=" + bucketName + ", key=" + key + "]", e);
+        }
+    }
+
+    @Override
     public byte[] downloadFile(String prefix, String fileName) {
         validateInputs(prefix, fileName);
         try {

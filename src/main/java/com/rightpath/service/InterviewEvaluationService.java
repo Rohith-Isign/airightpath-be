@@ -104,6 +104,12 @@ public class InterviewEvaluationService {
     /** Waits before each retry of a background evaluation: the first try, then after 15 s, then after 45 s. */
     private static final long[] RETRY_DELAYS_MS = {0, 15_000, 45_000};
 
+    /** Distributed coordination across pods so two workers do not evaluate the same finished interview concurrently. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.rightpath.service.state.SharedStateStore sharedState;
+
+    private static final java.time.Duration EVAL_LOCK_TTL = java.time.Duration.ofMinutes(5);
+
     /**
      * Interviews being graded in the background right now. An interview can be ended by two paths at once (the
      * interviewer closing it and the browser ending it), and each starts an evaluation; the second is dropped so the
@@ -122,6 +128,14 @@ public class InterviewEvaluationService {
     public void triggerEvaluationAsync(Long scheduleId) {
         if (!inFlight.add(scheduleId)) {
             log.info("Evaluation for schedule {} is already running; not starting another", scheduleId);
+            return;
+        }
+        String distLockKey = "eval-lock:" + scheduleId;
+        boolean acquiredDistLock = sharedState == null
+                || sharedState.setIfAbsent(distLockKey, "1", EVAL_LOCK_TTL);
+        if (!acquiredDistLock) {
+            inFlight.remove(scheduleId);
+            log.info("Distributed evaluation lock already held for schedule {}; skipping duplicate evaluation", scheduleId);
             return;
         }
         try {
@@ -146,6 +160,9 @@ public class InterviewEvaluationService {
                     + "result is next opened, or with Re-evaluate", scheduleId, RETRY_DELAYS_MS.length);
         } finally {
             inFlight.remove(scheduleId);
+            if (sharedState != null) {
+                sharedState.delete(distLockKey);
+            }
         }
     }
 

@@ -47,6 +47,8 @@ public class InterviewRecordingUpload {
     public static final String COMPLETING = "COMPLETING";
     public static final String COMPLETED = "COMPLETED";
     public static final String ABORTED = "ABORTED";
+    /** Permanent unrecoverable failure (e.g., S3 upload expired or missing); sweeper stops retrying. */
+    public static final String FAILED = "FAILED";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

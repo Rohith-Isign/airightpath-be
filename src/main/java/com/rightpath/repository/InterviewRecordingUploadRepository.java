@@ -56,4 +56,9 @@ public interface InterviewRecordingUploadRepository extends JpaRepository<Interv
 	@Transactional
 	@Query("UPDATE InterviewRecordingUpload u SET u.status = 'ABORTED' WHERE u.id = :id AND u.status = 'OPEN'")
 	int markAborted(@Param("id") Long id);
+
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Transactional
+	@Query("UPDATE InterviewRecordingUpload u SET u.status = 'FAILED' WHERE u.id = :id")
+	int markFailed(@Param("id") Long id);
 }
