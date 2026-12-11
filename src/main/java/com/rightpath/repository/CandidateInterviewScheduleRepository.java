@@ -32,6 +32,10 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 		@Query("SELECT c FROM CandidateInterviewSchedule c WHERE c.email = :email AND c.attemptStatus = com.rightpath.enums.AttemptStatus.NOT_ATTEMPTED")
 	List<CandidateInterviewSchedule> findActiveInterviewsByEmail(String email);
 
+	/** A candidate's finished interviews, newest first — what their skill-gap view is built from. */
+	List<CandidateInterviewSchedule> findByEmailIgnoreCaseAndAttemptStatusOrderByAssignedAtDesc(
+			String email, AttemptStatus attemptStatus);
+
 	List<CandidateInterviewSchedule> findAllByJobPrefix(String jobPrefix);
 
 	// Security: ownership check

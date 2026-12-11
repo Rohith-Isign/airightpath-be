@@ -310,6 +310,27 @@ public class InterviewController {
 		return ResponseEntity.ok(dtoList);
 	}
 
+	/**
+	 * The signed-in candidate's own finished interviews, newest first, each with its graded evaluation.
+	 *
+	 * <p>What the candidate's skill-gap view is built from: gaps that keep coming up across interviews are the ones
+	 * worth studying first. The email is taken from the authenticated user, never from the request, so a candidate
+	 * can only ever read their own history. Results an admin has removed from the list are left out, and an
+	 * interview that was never graded is skipped — it says nothing about skills.</p>
+	 */
+	@GetMapping("/my-history")
+	@PreAuthorize("hasAuthority('INTERVIEW_START')")
+	public ResponseEntity<List<CandidateInterviewScheduleDTO>> getMyInterviewHistory(Authentication authentication) {
+		List<CandidateInterviewScheduleDTO> history = scheduleRepo
+				.findByEmailIgnoreCaseAndAttemptStatusOrderByAssignedAtDesc(authentication.getName(),
+						com.rightpath.enums.AttemptStatus.COMPLETED)
+				.stream()
+				.filter(s -> !s.isDeleted() && s.getEvaluationJson() != null && !s.getEvaluationJson().isBlank())
+				.map(CandidateInterviewScheduleDTO::new)
+				.toList();
+		return ResponseEntity.ok(history);
+	}
+
 	@PostMapping("/start")
 	@PreAuthorize("hasAuthority('INTERVIEW_START')")
 	public StartInterviewResponse start(@RequestBody StartInterviewRequest req) {
