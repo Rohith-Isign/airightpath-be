@@ -19,6 +19,11 @@ import com.rightpath.rbac.RoleName;
 @Repository
 public interface UsersRepository extends JpaRepository<Users, String> {
 
+	/** Serialize application creation for a candidate across endpoints and backend instances. */
+	@org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+	@Query("SELECT u FROM Users u WHERE u.email = :email")
+	Optional<Users> findByEmailForApplicationUpdate(@Param("email") String email);
+
 	/**
 	 * Finds a user by their email.
 	 *

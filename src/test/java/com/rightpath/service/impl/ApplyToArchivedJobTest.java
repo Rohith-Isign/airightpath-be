@@ -50,7 +50,7 @@ class ApplyToArchivedJobTest {
 		candidate.setEmail("candidate@example.test");
 		candidate.setFirstName("Asha");
 		candidate.setLastName("Rao");
-		when(users.findById("candidate@example.test")).thenReturn(Optional.of(candidate));
+		when(users.findByEmailForApplicationUpdate("candidate@example.test")).thenReturn(Optional.of(candidate));
 	}
 
 	@Test

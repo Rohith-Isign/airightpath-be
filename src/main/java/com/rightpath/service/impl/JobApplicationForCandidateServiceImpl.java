@@ -92,8 +92,6 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
     @Value("${ats.screening.threshold:60.0}")
     private double atsThreshold;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.rightpath.service.state.SharedStateStore sharedState;
 
 
 
@@ -108,23 +106,15 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
 
     
     @Override
+    @Transactional
     public void applyForJob(JobApplicationForCandidateDTO dto) {
-        // Two requests arriving together would both pass the "already applied" check before either had saved.
-        String lockKey = "job-apply:" + dto.getJobPrefix() + ":" + String.valueOf(dto.getEmail()).toLowerCase(Locale.ROOT);
-        if (sharedState != null && !sharedState.setIfAbsent(lockKey, "1", java.time.Duration.ofSeconds(60))) {
-            throw new IllegalStateException("Your application is already being submitted.");
-        }
-        try {
-            createApplication(dto);
-        } finally {
-            if (sharedState != null) {
-                sharedState.delete(lockKey);
-            }
-        }
+        createApplication(dto);
     }
 
     private void createApplication(JobApplicationForCandidateDTO dto) {
-        Users user = usersRepository.findById(dto.getEmail())
+        // Lock before any ordinary query establishes a MySQL repeatable-read snapshot.
+        // The lock remains held until commit, including when another apply endpoint is used.
+        Users user = usersRepository.findByEmailForApplicationUpdate(dto.getEmail())
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with email: " + dto.getEmail()));
 
         // An archived posting reads as gone to candidates: the public apply link must
@@ -199,16 +189,20 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
         emailParams.put("jobPrefix", dto.getJobPrefix());
         emailParams.put("mobileNumber", dto.getMobileNumber());
 
-        emailService.sendUniversalEmail(EmailType.APPLICATION_SUCCESS, emailParams);
-
-        whatsAppService.sendWhatsAppMessage(
-                dto.getMobileNumber(),
-                WhatsAppService.MessageType.JOB_APPLIED,
-                dto.getFirstName(),
-                dto.getLastName(),
-                dto.getJobPrefix(),
-                jobTitle
-        );
+        // The universal email service also dispatches the WhatsApp notification.
+        Runnable notifyCandidate = () -> emailService.sendUniversalEmail(EmailType.APPLICATION_SUCCESS, emailParams);
+        // Only notify once the row is committed and the candidate lock has been released.
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            notifyCandidate.run();
+                        }
+                    });
+        } else {
+            notifyCandidate.run();
+        }
     }
 
 
