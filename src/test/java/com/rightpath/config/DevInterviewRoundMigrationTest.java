@@ -73,16 +73,31 @@ class DevInterviewRoundMigrationTest {
     }
 
     @Test
-    void migrationIsRestrictedToDevelopmentEvenWithMixedProfiles() {
+    void migrationRunsForDevStageAndProdIncludingDefaultProfiles() {
+        var profiles = Profiles.of(DevInterviewRoundMigration.class.getAnnotation(Profile.class).value());
+        for (String allowed : List.of("dev", "stage", "prod")) {
+            var environment = new StandardEnvironment();
+            environment.setActiveProfiles(allowed);
+            assertTrue(environment.acceptsProfiles(profiles));
+            environment.setActiveProfiles();
+            environment.setDefaultProfiles(allowed);
+            assertTrue(environment.acceptsProfiles(profiles));
+            environment.setActiveProfiles("uat");
+            assertFalse(environment.acceptsProfiles(profiles));
+        }
+    }
+
+    @Test
+    void uatRemainsExcludedEvenWithMixedProfiles() {
         var profiles = Profiles.of(DevInterviewRoundMigration.class.getAnnotation(Profile.class).value());
         var environment = new StandardEnvironment();
-        environment.setActiveProfiles("dev");
-        assertTrue(environment.acceptsProfiles(profiles));
-        for (String other : List.of("prod", "stage", "uat")) {
-            environment.setActiveProfiles(other);
+        for (String blocked : List.of("uat")) {
+            environment.setActiveProfiles(blocked);
             assertFalse(environment.acceptsProfiles(profiles));
-            environment.setActiveProfiles("dev", other);
-            assertFalse(environment.acceptsProfiles(profiles));
+            for (String allowed : List.of("dev", "stage", "prod")) {
+                environment.setActiveProfiles(allowed, blocked);
+                assertFalse(environment.acceptsProfiles(profiles));
+            }
         }
         environment.setActiveProfiles();
         assertFalse(environment.acceptsProfiles(profiles));

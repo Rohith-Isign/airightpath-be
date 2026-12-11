@@ -14,21 +14,21 @@ Enum values changed: `InterviewRound.L3_BEHAVIORAL` -> `L4_MANAGERIAL` (new: `L3
 `PromptType.INTERVIEW_L3_BEHAVIORAL` -> `INTERVIEW_L4_MANAGERIAL` (new: `INTERVIEW_L3_ADVANCED_TECHNICAL`). Existing
 rows still hold the old strings and would fail to load until they are renamed.
 
-## Automatic development upgrade
+## Automatic development, staging, and production upgrade
 
-With only the `dev` environment active, `DevInterviewRoundMigration` runs after Hibernate initializes the schema.
+With `dev`, `stage`, or `prod` selected (active or default profile), `DevInterviewRoundMigration` runs after Hibernate initializes the schema.
 It widens the five round/prompt columns below to varchar where needed, preserves their nullability, and renames
 legacy behavioural round values to L4 managerial values. `ddl-auto: update` can remain enabled; it does not rename
 stored enum strings. Existing wide varchar columns are left unchanged, and the rename updates are repeatable.
 
-Restart the backend with the `dev` profile after building this change. The database user needs ALTER and UPDATE
+Restart the backend with the `dev`, `stage`, or `prod` profile after building this change. The database user needs ALTER and UPDATE
 privileges. The migration logs schema changes and the number of renamed rows. It stops startup with an actionable
 error on missing columns, insufficient privileges, or conflicting old/L4 unique keys; it never deletes either
 configuration to resolve a conflict. MySQL schema changes commit independently, so a failed run can leave earlier
 steps applied; resolve the reported problem and restart to resume.
 
-This automatic upgrade is disabled when `prod`, `stage`, or `uat` is active, including alongside `dev`. Those
-environments still require the reviewed manual rollout below. Unit tests use a mocked database and do not run the
+This automatic upgrade is disabled when `uat` is active, including alongside `dev`, `stage`, or `prod`. UAT
+still requires the reviewed manual rollout below. Unit tests use a mocked database and do not run the
 migration against a configured server.
 
 ## Safe rollout plan

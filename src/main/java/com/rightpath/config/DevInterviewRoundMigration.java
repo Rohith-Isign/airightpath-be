@@ -13,9 +13,9 @@ import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** Repairs legacy round storage in development; ddl-auto cannot rename stored enum values. */
+/** Repairs legacy round storage in development, staging, and production; ddl-auto cannot rename stored enum values. */
 @Component
-@Profile("dev & !prod & !stage & !uat")
+@Profile("(dev | stage | prod) & !uat")
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class DevInterviewRoundMigration implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(DevInterviewRoundMigration.class);
@@ -43,7 +43,7 @@ public class DevInterviewRoundMigration implements ApplicationRunner {
                 migrate(column);
             } catch (RuntimeException ex) {
                 // A uniqueness conflict must not silently discard either old or new configuration.
-                throw new IllegalStateException("Development interview round migration failed for "
+                throw new IllegalStateException("Interview round migration failed for "
                         + column.table() + "." + column.name()
                         + ". Check ALTER/UPDATE privileges and conflicting legacy/L4 rows. See "
                         + "docs/migrations/2026-12-09-l2-l3-l4-interview-rounds.md", ex);
@@ -68,7 +68,7 @@ public class DevInterviewRoundMigration implements ApplicationRunner {
             // Identifiers are fixed above, not supplied by users. Keep the existing nullability.
             String nullable = "YES".equals(info.get("IS_NULLABLE")) ? " NULL" : " NOT NULL";
             jdbc.execute("ALTER TABLE " + table + " MODIFY " + field + " varchar(" + column.length() + ")" + nullable);
-            log.info("Updated development round storage: {}.{}", column.table(), column.name());
+            log.info("Updated round storage: {}.{}", column.table(), column.name());
         }
         int changed = jdbc.update("UPDATE " + table + " SET " + field + " = ? WHERE " + field + " = ?",
                 column.newValue(), column.oldValue());
