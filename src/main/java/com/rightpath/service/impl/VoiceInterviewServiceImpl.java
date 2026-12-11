@@ -2407,13 +2407,18 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @Transactional
     public void enforceInterviewTimeouts() {
         LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
-        // With a time limit set, that is the cutoff. With none, only an interview open for the abandonment period is
-        // closed, and that is a clean-up of sessions nobody is in, not a clock on a real interview.
-        LocalDateTime cutoff = maxDurationMinutes > 0
-                ? nowUtc.minusMinutes(maxDurationMinutes)
-                : nowUtc.minusHours(abandonedAfterHours);
-        List<CandidateInterviewSchedule> staleInterviews = new java.util.ArrayList<>(
-                scheduleRepo.findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff));
+        int shortest = java.util.stream.IntStream.of(maxDurationMinutes, l2MaxDurationMinutes)
+                .filter(m -> m > 0).min().orElse(0);
+        LocalDateTime cutoff = shortest > 0 ? nowUtc.minusMinutes(shortest) : nowUtc.minusHours(abandonedAfterHours);
+        // Fetch at the shortest limit, then apply each round's own limit before completing it.
+        List<CandidateInterviewSchedule> staleInterviews = scheduleRepo
+                .findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff).stream()
+                .filter(s -> {
+                    int limit = limitMinutesFor(s);
+                    LocalDateTime own = limit > 0 ? nowUtc.minusMinutes(limit) : nowUtc.minusHours(abandonedAfterHours);
+                    return s.getStartedAt() != null && s.getStartedAt().isBefore(own);
+                })
+                .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
 
         LocalDateTime nowBiz = businessSchedule != null ? businessSchedule.now() : nowUtc;
         LocalDateTime assignedCutoff = nowBiz.minusHours(Math.max(1, abandonedAfterHours));
@@ -2422,20 +2427,6 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 staleInterviews.add(unanchored);
             }
         }
-        LocalDateTime now = LocalDateTime.now(java.time.ZoneOffset.UTC);
-        int shortest = java.util.stream.IntStream.of(maxDurationMinutes, l2MaxDurationMinutes)
-                .filter(m -> m > 0).min().orElse(0);
-        LocalDateTime cutoff = shortest > 0 ? now.minusMinutes(shortest) : now.minusHours(abandonedAfterHours);
-        // Fetched at the shortest limit, then held to each interview's own: an L3 started 100 minutes ago is not stale.
-        List<CandidateInterviewSchedule> staleInterviews = scheduleRepo
-                .findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff).stream()
-                .filter(s -> {
-                    int limit = limitMinutesFor(s);
-                    LocalDateTime own = limit > 0 ? now.minusMinutes(limit) : now.minusHours(abandonedAfterHours);
-                    return s.getStartedAt() != null && s.getStartedAt().isBefore(own);
-                })
-                .toList();
-
         List<Long> timedOutIds = new java.util.ArrayList<>();
         for (CandidateInterviewSchedule schedule : staleInterviews) {
             log.warn("Auto-completing stale interview {} (started at {})", schedule.getId(), schedule.getStartedAt());

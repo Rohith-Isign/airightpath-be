@@ -547,7 +547,6 @@ public class InterviewController {
 	public ResponseEntity<VoiceEvaluationResult> getVoiceEvaluation(@PathVariable Long id,
 			org.springframework.security.core.Authentication authentication) {
 		requireCandidateOrAdmin(id, authentication);
-		return ResponseEntity.ok(voiceInterviewService.getEvaluation(id));
 		// Staff may read any evaluation; a candidate only their own (any id was accepted before), and only once
 		// the round's result has been released to them. The evaluation is still produced either way, so the
 		// hiring team has it — the candidate is just not shown it (403 RESULT_NOT_RELEASED).

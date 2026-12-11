@@ -130,6 +130,38 @@ class VoiceInterviewReliabilityTest {
         ReflectionTestUtils.setField(service, "sharedState", sharedState);
     }
 
+    @Test
+    void timeoutSweepRespectsRoundLimitsAndCleansUpUnanchoredSessions() {
+        ReflectionTestUtils.setField(service, "maxDurationMinutes", 0);
+        ReflectionTestUtils.setField(service, "l2MaxDurationMinutes", 90);
+        ReflectionTestUtils.setField(service, "abandonedAfterHours", 12);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        CandidateInterviewSchedule overdueL2 = schedule(101L, AttemptStatus.IN_PROGRESS);
+        overdueL2.setStartedAt(now.minusMinutes(100));
+        CandidateInterviewSchedule activeL3 = schedule(102L, AttemptStatus.IN_PROGRESS);
+        activeL3.setRound(InterviewRound.L3_ADVANCED_TECHNICAL);
+        activeL3.setStartedAt(now.minusMinutes(100));
+        CandidateInterviewSchedule abandoned = schedule(103L, AttemptStatus.IN_PROGRESS);
+        abandoned.setAssignedAt(new BusinessSchedule("Asia/Kolkata").now().minusHours(13));
+        CandidateInterviewSchedule recent = schedule(104L, AttemptStatus.IN_PROGRESS);
+        recent.setAssignedAt(new BusinessSchedule("Asia/Kolkata").now().minusHours(1));
+        when(scheduleRepo.findByAttemptStatusAndStartedAtBefore(eq(AttemptStatus.IN_PROGRESS), any()))
+                .thenReturn(List.of(overdueL2, activeL3));
+        when(scheduleRepo.findByAttemptStatusAndStartedAtIsNull(AttemptStatus.IN_PROGRESS))
+                .thenReturn(List.of(abandoned, recent));
+        when(scheduleRepo.markCompletedIfInProgress(any(), any(), eq(CompletionReason.TIMEOUT)))
+                .thenReturn(1);
+
+        service.enforceInterviewTimeouts();
+
+        verify(scheduleRepo).markCompletedIfInProgress(eq(101L), any(), eq(CompletionReason.TIMEOUT));
+        verify(scheduleRepo).markCompletedIfInProgress(eq(103L), any(), eq(CompletionReason.TIMEOUT));
+        verify(scheduleRepo, never()).markCompletedIfInProgress(eq(102L), any(), any());
+        verify(scheduleRepo, never()).markCompletedIfInProgress(eq(104L), any(), any());
+        verify(evalService).triggerEvaluationAsync(101L);
+        verify(evalService).triggerEvaluationAsync(103L);
+    }
+
     private CandidateInterviewSchedule schedule(long id, AttemptStatus status) {
         CandidateInterviewSchedule s = new CandidateInterviewSchedule();
         s.setId(id);
