@@ -1,0 +1,315 @@
+package com.rightpath.controller;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.rightpath.dto.learning.LearningDtos.AssistantChatRequest;
+import com.rightpath.dto.learning.LearningDtos.ChatMessageView;
+import com.rightpath.dto.learning.LearningDtos.ChatRequest;
+import com.rightpath.dto.learning.LearningDtos.DashboardView;
+import com.rightpath.dto.learning.LearningDtos.EntitlementView;
+import com.rightpath.dto.learning.LearningDtos.FinalTestStartRequest;
+import com.rightpath.dto.learning.LearningDtos.GeneratePlanRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowEndRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowRespondRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowStartRequest;
+import com.rightpath.dto.learning.LearningDtos.LearningJob;
+import com.rightpath.dto.learning.LearningDtos.LessonView;
+import com.rightpath.dto.learning.LearningDtos.NoteRequest;
+import com.rightpath.dto.learning.LearningDtos.NoteView;
+import com.rightpath.dto.learning.LearningDtos.PlanView;
+import com.rightpath.dto.learning.LearningDtos.PracticeQuestionView;
+import com.rightpath.dto.learning.LearningDtos.PracticeResult;
+import com.rightpath.dto.learning.LearningDtos.PracticeSubmitRequest;
+import com.rightpath.dto.learning.LearningDtos.ProfessorSessionView;
+import com.rightpath.dto.learning.LearningDtos.ReadinessView;
+import com.rightpath.dto.learning.LearningDtos.ReassessmentAttemptView;
+import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerateRequest;
+import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerated;
+import com.rightpath.dto.learning.LearningDtos.ReassessmentSubmitRequest;
+import com.rightpath.dto.learning.LearningDtos.SkillGapReport;
+import com.rightpath.dto.learning.LearningDtos.SupportRequestCreate;
+import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
+import com.rightpath.dto.learning.LearningDtos.TestSubmitRequest;
+import com.rightpath.dto.learning.LearningDtos.TopicStatusRequest;
+import com.rightpath.dto.learning.LearningDtos.TopicTestStartRequest;
+import com.rightpath.dto.learning.LearningDtos.TopicTestView;
+import com.rightpath.dto.learning.LearningDtos.TopicView;
+import com.rightpath.service.learning.CareerService;
+import com.rightpath.service.learning.LearnTutorService;
+import com.rightpath.service.learning.LearningDashboardService;
+import com.rightpath.service.learning.LearningEntitlementService;
+import com.rightpath.service.learning.LearningPlanService;
+import com.rightpath.service.learning.LearningTestService;
+import com.rightpath.service.learning.ProfessorService;
+import com.rightpath.service.learning.SkillGapAnalyzer;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
+
+/**
+ * The candidate's learning platform: Learn, Grow and Career.
+ *
+ * <p>Access is checked twice, on purpose. {@code LEARNING_USE} here says the
+ * caller is a candidate using their own learning profile; the services then
+ * check the plan tier (FREE / LEARN / GROW / CAREER) for the module asked for.
+ * Every request is scoped to {@code authentication.getName()} — no endpoint
+ * takes a candidate email, so no candidate can read another's data.</p>
+ */
+@RestController
+@RequestMapping("/api/learning")
+@PreAuthorize("hasAuthority('LEARNING_USE')")
+public class LearningController {
+
+    private final LearningEntitlementService entitlements;
+    private final SkillGapAnalyzer analyzer;
+    private final LearningPlanService plans;
+    private final LearnTutorService tutor;
+    private final ProfessorService professor;
+    private final CareerService career;
+    private final LearningDashboardService dashboard;
+    private final LearningTestService tests;
+    private final ObjectMapper mapper;
+
+    public LearningController(LearningEntitlementService entitlements, SkillGapAnalyzer analyzer,
+            LearningPlanService plans, LearnTutorService tutor, ProfessorService professor, CareerService career,
+            LearningDashboardService dashboard, LearningTestService tests, ObjectMapper mapper) {
+        this.mapper = mapper;
+        this.entitlements = entitlements;
+        this.analyzer = analyzer;
+        this.plans = plans;
+        this.tutor = tutor;
+        this.professor = professor;
+        this.career = career;
+        this.dashboard = dashboard;
+        this.tests = tests;
+    }
+
+    // ── FREE: access, dashboard, results evidence, roadmap ────────────────
+
+    @GetMapping("/access/me")
+    public EntitlementView myAccess(Authentication auth) {
+        return entitlements.view(auth.getName());
+    }
+
+    @GetMapping("/dashboard")
+    public DashboardView dashboard(Authentication auth) {
+        return dashboard.dashboard(auth.getName());
+    }
+
+    @GetMapping("/jobs")
+    public List<LearningJob> jobs(Authentication auth) {
+        return analyzer.jobs(auth.getName());
+    }
+
+    @GetMapping("/skill-gaps")
+    public SkillGapReport skillGaps(@RequestParam String jobPrefix, Authentication auth) {
+        return analyzer.analyze(auth.getName(), jobPrefix);
+    }
+
+    @GetMapping("/plan")
+    public PlanView plan(@RequestParam String jobPrefix, Authentication auth) {
+        return plans.getPlan(auth.getName(), jobPrefix);
+    }
+
+    @PostMapping("/plan/generate")
+    public PlanView generatePlan(@Valid @RequestBody GeneratePlanRequest request, Authentication auth) {
+        return plans.generatePlan(auth.getName(), request.jobPrefix(), Boolean.TRUE.equals(request.regenerate()));
+    }
+
+    /** The learning assistant in the corner of the page. FREE, within a daily message allowance. */
+    @GetMapping("/assistant")
+    public List<ChatMessageView> assistantHistory(@RequestParam String jobPrefix, Authentication auth) {
+        return tutor.assistantHistory(auth.getName(), jobPrefix);
+    }
+
+    @PostMapping("/assistant")
+    public ChatMessageView assistant(@Valid @RequestBody AssistantChatRequest request, Authentication auth) {
+        return tutor.sendAssistant(auth.getName(), request.jobPrefix(), request.message());
+    }
+
+    // ── LEARN: lessons, progress, tutor, notes, practice ──────────────────
+
+    @GetMapping("/topics/{topicId}/lesson")
+    public LessonView lesson(@PathVariable String topicId, Authentication auth) {
+        return plans.lesson(auth.getName(), topicId);
+    }
+
+    @PatchMapping("/topics/{topicId}/status")
+    public TopicView topicStatus(@PathVariable String topicId, @Valid @RequestBody TopicStatusRequest request,
+            Authentication auth) {
+        return plans.updateStatus(auth.getName(), topicId, request.status());
+    }
+
+    @GetMapping("/learn/chat/{topicId}")
+    public List<ChatMessageView> chatHistory(@PathVariable String topicId, Authentication auth) {
+        return tutor.chatHistory(auth.getName(), topicId);
+    }
+
+    @PostMapping("/learn/chat")
+    public ChatMessageView chat(@Valid @RequestBody ChatRequest request, Authentication auth) {
+        return tutor.sendChat(auth.getName(), request.topicId(), request.message());
+    }
+
+    /** The tutor's reply streamed as it is written (newline-delimited JSON, see ChatStreamWriter). */
+    @PostMapping("/learn/chat/stream")
+    public void chatStream(@Valid @RequestBody ChatRequest request, Authentication auth, HttpServletResponse response) {
+        ChatStreamWriter out = new ChatStreamWriter(response, mapper);
+        try {
+            out.done(tutor.sendChat(auth.getName(), request.topicId(), request.message(), out::token));
+        } catch (RuntimeException e) {
+            if (!out.started()) {
+                throw e;
+            }
+            out.error(null);
+        }
+    }
+
+    /** The assistant's reply streamed as it is written. */
+    @PostMapping("/assistant/stream")
+    public void assistantStream(@Valid @RequestBody AssistantChatRequest request, Authentication auth,
+            HttpServletResponse response) {
+        ChatStreamWriter out = new ChatStreamWriter(response, mapper);
+        try {
+            out.done(tutor.sendAssistant(auth.getName(), request.jobPrefix(), request.message(), out::token));
+        } catch (RuntimeException e) {
+            if (!out.started()) {
+                throw e;
+            }
+            out.error(null);
+        }
+    }
+
+    @GetMapping("/notes")
+    public List<NoteView> notes(Authentication auth) {
+        return tutor.allNotes(auth.getName());
+    }
+
+    @GetMapping("/notes/{topicId}")
+    public NoteView note(@PathVariable String topicId, Authentication auth) {
+        return tutor.note(auth.getName(), topicId);
+    }
+
+    @PutMapping("/notes/{topicId}")
+    public NoteView saveNote(@PathVariable String topicId, @Valid @RequestBody NoteRequest request,
+            Authentication auth) {
+        return tutor.saveNote(auth.getName(), topicId, request.content());
+    }
+
+    @GetMapping("/practice/{topicId}")
+    public List<PracticeQuestionView> practice(@PathVariable String topicId, Authentication auth) {
+        return tutor.practice(auth.getName(), topicId);
+    }
+
+    @PostMapping("/practice/{topicId}/more")
+    public List<PracticeQuestionView> morePractice(@PathVariable String topicId, Authentication auth) {
+        return tutor.morePractice(auth.getName(), topicId);
+    }
+
+    @PostMapping("/practice/submit")
+    public PracticeResult submitPractice(@Valid @RequestBody PracticeSubmitRequest request, Authentication auth) {
+        return tutor.submitPractice(auth.getName(), request.questionId(), request.selectedOptionIndex());
+    }
+
+    // ── LEARN: topic tests, re-tests and the final plan test ──────────────
+
+    @GetMapping("/tests/topic/{topicId}")
+    public List<TopicTestView> topicTests(@PathVariable String topicId, Authentication auth) {
+        return tests.topicTests(auth.getName(), topicId);
+    }
+
+    /** Body kind TOPIC (completes the topic when passed) or RETEST (after completion). */
+    @PostMapping("/tests/topic/{topicId}/start")
+    public TopicTestView startTopicTest(@PathVariable String topicId, @Valid @RequestBody TopicTestStartRequest request,
+            Authentication auth) {
+        return tests.startTopicTest(auth.getName(), topicId, request.kind());
+    }
+
+    @GetMapping("/tests/final")
+    public List<TopicTestView> finalTests(@RequestParam String jobPrefix, Authentication auth) {
+        return tests.finalTests(auth.getName(), jobPrefix);
+    }
+
+    @PostMapping("/tests/final/start")
+    public TopicTestView startFinalTest(@Valid @RequestBody FinalTestStartRequest request, Authentication auth) {
+        return tests.startFinalTest(auth.getName(), request.jobPrefix());
+    }
+
+    @PostMapping("/tests/submit")
+    public TopicTestView submitTest(@Valid @RequestBody TestSubmitRequest request, Authentication auth) {
+        return tests.submit(auth.getName(), request.testId(), request.answers());
+    }
+
+    // ── GROW: AI Professor ────────────────────────────────────────────────
+
+    @PostMapping("/grow/start")
+    public ProfessorSessionView growStart(@Valid @RequestBody GrowStartRequest request, Authentication auth) {
+        return professor.start(auth.getName(), request.topicId());
+    }
+
+    @PostMapping("/grow/respond")
+    public ProfessorSessionView growRespond(@Valid @RequestBody GrowRespondRequest request, Authentication auth) {
+        return professor.respond(auth.getName(), request.sessionId(), request.answerText());
+    }
+
+    @PostMapping("/grow/end")
+    public ProfessorSessionView growEnd(@Valid @RequestBody GrowEndRequest request, Authentication auth) {
+        return professor.end(auth.getName(), request.sessionId());
+    }
+
+    @GetMapping("/grow/sessions")
+    public List<ProfessorSessionView> growSessions(Authentication auth) {
+        return professor.history(auth.getName());
+    }
+
+    @GetMapping("/grow/sessions/{sessionId}")
+    public ProfessorSessionView growSession(@PathVariable String sessionId, Authentication auth) {
+        return professor.get(auth.getName(), sessionId);
+    }
+
+    // ── CAREER: readiness, reassessment, support ──────────────────────────
+
+    @GetMapping("/career/readiness")
+    public ReadinessView readiness(@RequestParam String jobPrefix, Authentication auth) {
+        return career.readiness(auth.getName(), jobPrefix);
+    }
+
+    @PostMapping("/career/reassessment/generate")
+    public ReassessmentGenerated generateReassessment(@Valid @RequestBody ReassessmentGenerateRequest request,
+            Authentication auth) {
+        return career.generateReassessment(auth.getName(), request.jobPrefix());
+    }
+
+    @PostMapping("/career/reassessment/submit")
+    public ReassessmentAttemptView submitReassessment(@Valid @RequestBody ReassessmentSubmitRequest request,
+            Authentication auth) {
+        return career.submitReassessment(auth.getName(), request.attemptId(), request.answers());
+    }
+
+    @GetMapping("/career/support")
+    public List<SupportRequestView> mySupportRequests(Authentication auth) {
+        return career.mySupportRequests(auth.getName());
+    }
+
+    @PostMapping("/career/support")
+    @ResponseStatus(HttpStatus.CREATED)
+    public SupportRequestView createSupportRequest(@Valid @RequestBody SupportRequestCreate request,
+            Authentication auth) {
+        return career.createSupportRequest(auth.getName(), request);
+    }
+}

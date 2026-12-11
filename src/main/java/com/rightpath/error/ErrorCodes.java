@@ -60,6 +60,14 @@ public final class ErrorCodes {
     public static final String AI_SERVICE_TIMEOUT = "AI_SERVICE_TIMEOUT";
     public static final String AI_SERVICE_ERROR = "AI_SERVICE_ERROR";
 
+    // Learning platform
+    /** The candidate's learning plan tier does not include the module asked for. */
+    public static final String LEARNING_ACCESS_DENIED = "LEARNING_ACCESS_DENIED";
+    /** The candidate has used today's AI chat allowance for their learning tier. */
+    public static final String LEARNING_DAILY_LIMIT = "LEARNING_DAILY_LIMIT";
+    /** The administrator has not released this assessment result to the candidate. */
+    public static final String RESULT_NOT_RELEASED = "RESULT_NOT_RELEASED";
+
     /**
      * The mail host refused or dropped the message — rate limits, auth, an
      * unreachable relay. Upstream and usually transient, so the client should

@@ -86,5 +86,15 @@ public enum PermissionName {
     ASSESSMENT_READ,
     JOB_WRITE,
     INTERVIEW_WRITE,
-    QUESTION_WRITE
+    QUESTION_WRITE,
+
+    // Learning platform (Learn / Grow / Career)
+    /**
+     * A candidate using their own learning profile: skill gaps, plan, lessons,
+     * tutor, AI Professor and reassessment. Which of those they reach is decided
+     * by their plan tier, not by this permission — see LearningEntitlementService.
+     */
+    LEARNING_USE,
+    /** Staff setting a candidate's learning plan tier from User Management. */
+    LEARNING_MANAGE
 }
