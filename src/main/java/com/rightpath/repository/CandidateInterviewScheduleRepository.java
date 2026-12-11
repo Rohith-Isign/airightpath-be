@@ -33,6 +33,10 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 		@Query("SELECT c FROM CandidateInterviewSchedule c WHERE c.email = :email AND c.attemptStatus IN (com.rightpath.enums.AttemptStatus.NOT_ATTEMPTED, com.rightpath.enums.AttemptStatus.IN_PROGRESS)")
 	List<CandidateInterviewSchedule> findActiveInterviewsByEmail(String email);
 
+	/** A candidate's finished interviews, newest first — what their skill-gap view is built from. */
+	List<CandidateInterviewSchedule> findByEmailIgnoreCaseAndAttemptStatusOrderByAssignedAtDesc(
+			String email, AttemptStatus attemptStatus);
+
 	List<CandidateInterviewSchedule> findAllByJobPrefix(String jobPrefix);
 
 	// Security: ownership check
@@ -59,8 +63,19 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 	int markCompletedIfInProgress(@Param("id") Long id, @Param("endedAt") LocalDateTime endedAt,
 			@Param("reason") CompletionReason reason);
 	
+	/** Every interview a candidate has for a job, newest first, whatever its round. */
+	List<CandidateInterviewSchedule> findByJobPrefixAndEmailIgnoreCaseOrderByAssignedAtDesc(
+	        String jobPrefix, String email);
+
 	Optional<CandidateInterviewSchedule> findTopByJobPrefixAndEmailOrderByAssignedAtDesc(
 	        String jobPrefix, String email);
+
+	/**
+	 * A candidate's finished, evaluated interviews that still stand, newest first.
+	 * The evidence the learning platform builds skill gaps from.
+	 */
+	List<CandidateInterviewSchedule> findByEmailIgnoreCaseAndAttemptStatusAndEvaluationJsonIsNotNullAndDeletedAtIsNullOrderByEndedAtDesc(
+	        String email, AttemptStatus attemptStatus);
 
 	/**
 	 * Add one camera recording part to the interview's list, in the database.

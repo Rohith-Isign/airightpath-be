@@ -60,16 +60,32 @@ public class DemoInterviewController {
 	private static final List<DemoQuestionSpec> L3_QUESTIONS = List.of(
 			new DemoQuestionSpec(
 					0,
+					"THEORY",
+					false,
+					"Welcome to the L3 Advanced Technical demo interview. Nothing here is scored or recorded. "
+							+ "Let's test your speaker and microphone: in two or three sentences, describe a "
+							+ "technically difficult problem you solved and the trade-offs you weighed."),
+			new DemoQuestionSpec(
+					1,
+					"CODING",
+					true,
+					"Thank you! The L3 round goes deeper than L2, with expert-level and coding questions based on "
+							+ "the job. Try typing a short function or pseudocode to detect a cycle in a linked "
+							+ "list, optionally explain your approach out loud, and press Submit."));
+
+	private static final List<DemoQuestionSpec> L4_QUESTIONS = List.of(
+			new DemoQuestionSpec(
+					0,
 					"NON-TECH",
 					false,
-					"Welcome to the L3 Behavioural demo interview. Nothing here is scored or recorded. "
+					"Welcome to the L4 Managerial demo interview. Nothing here is scored or recorded. "
 							+ "Let's check your speaker and microphone: in two or three sentences, tell me about "
 							+ "a recent project or achievement you enjoyed working on."),
 			new DemoQuestionSpec(
 					1,
 					"NON-TECH",
 					false,
-					"Thank you! In the L3 round, questions focus on real situations using the STAR format — "
+					"Thank you! In the L4 round, questions focus on real situations using the STAR format — "
 							+ "Situation, Task, Action, and Result. For practice, briefly share one challenge you "
 							+ "faced in a team and how you handled it."));
 
@@ -92,9 +108,11 @@ public class DemoInterviewController {
 	public ResponseEntity<Map<String, Object>> getDemoScript(
 			@RequestParam(required = false) InterviewRound round) {
 		InterviewRound effectiveRound = InterviewRound.orDefault(round);
-		List<DemoQuestionSpec> specs = effectiveRound == InterviewRound.L3_BEHAVIORAL
-				? L3_QUESTIONS
-				: L2_QUESTIONS;
+		List<DemoQuestionSpec> specs = switch (effectiveRound) {
+			case L3_ADVANCED_TECHNICAL -> L3_QUESTIONS;
+			case L4_MANAGERIAL -> L4_QUESTIONS;
+			default -> L2_QUESTIONS;
+		};
 
 		List<Map<String, Object>> questions = specs.stream()
 				.map(spec -> {

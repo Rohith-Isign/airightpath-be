@@ -86,6 +86,8 @@ public class InterviewController {
 	@Autowired
 	private CandidateInterviewScheduleRepository scheduleRepo;
 	@Autowired
+	private com.rightpath.service.learning.ResultVisibilityGuard resultGuard;
+	@Autowired
 	private VoiceConversationEntryRepository voiceConversationEntryRepository;
 	
 	@Autowired
@@ -294,13 +296,39 @@ public class InterviewController {
 
 	@GetMapping("/active")
 	@PreAuthorize("hasAuthority('INTERVIEW_START')")
-	public ResponseEntity<?> getActiveInterviews(@RequestParam String email) {
+	public ResponseEntity<?> getActiveInterviews(@RequestParam String email,
+			org.springframework.security.core.Authentication authentication) {
+		// A candidate sees only their own interviews (any email was accepted before), and a round whose result has
+		// not been released to them comes back without its score, outcome, report or feedback.
+		resultGuard.requireSelfOrStaff(authentication, email);
 
 		List<CandidateInterviewSchedule> list = interviewService.getActiveInterviewsByEmail(email);
 
-		List<CandidateInterviewScheduleDTO> dtoList = list.stream().map(CandidateInterviewScheduleDTO::new).toList();
+		List<CandidateInterviewScheduleDTO> dtoList = list.stream().map(CandidateInterviewScheduleDTO::new)
+				.map(dto -> resultGuard.redactIfHidden(authentication, dto)).toList();
 
 		return ResponseEntity.ok(dtoList);
+	}
+
+	/**
+	 * The signed-in candidate's own finished interviews, newest first, each with its graded evaluation.
+	 *
+	 * <p>What the candidate's skill-gap view is built from: gaps that keep coming up across interviews are the ones
+	 * worth studying first. The email is taken from the authenticated user, never from the request, so a candidate
+	 * can only ever read their own history. Results an admin has removed from the list are left out, and an
+	 * interview that was never graded is skipped — it says nothing about skills.</p>
+	 */
+	@GetMapping("/my-history")
+	@PreAuthorize("hasAuthority('INTERVIEW_START')")
+	public ResponseEntity<List<CandidateInterviewScheduleDTO>> getMyInterviewHistory(Authentication authentication) {
+		List<CandidateInterviewScheduleDTO> history = scheduleRepo
+				.findByEmailIgnoreCaseAndAttemptStatusOrderByAssignedAtDesc(authentication.getName(),
+						com.rightpath.enums.AttemptStatus.COMPLETED)
+				.stream()
+				.filter(s -> !s.isDeleted() && s.getEvaluationJson() != null && !s.getEvaluationJson().isBlank())
+				.map(CandidateInterviewScheduleDTO::new)
+				.toList();
+		return ResponseEntity.ok(history);
 	}
 
 	@PostMapping("/start")
@@ -520,6 +548,16 @@ public class InterviewController {
 			org.springframework.security.core.Authentication authentication) {
 		requireCandidateOrAdmin(id, authentication);
 		return ResponseEntity.ok(voiceInterviewService.getEvaluation(id));
+		// Staff may read any evaluation; a candidate only their own (any id was accepted before), and only once
+		// the round's result has been released to them. The evaluation is still produced either way, so the
+		// hiring team has it — the candidate is just not shown it (403 RESULT_NOT_RELEASED).
+		CandidateInterviewSchedule schedule = scheduleRepo.findById(id)
+				.orElseThrow(() -> new com.rightpath.exceptions.ResourceNotFoundException("Interview not found"));
+		resultGuard.requireSelfOrStaff(authentication, schedule.getEmail());
+		VoiceEvaluationResult evaluation = voiceInterviewService.getEvaluation(id);
+		resultGuard.requireVisible(authentication, schedule.getEmail(), schedule.getJobPrefix(),
+				com.rightpath.enums.ResultLevel.of(schedule.getRound()));
+		return ResponseEntity.ok(evaluation);
 	}
 
 	@GetMapping("/voice/{scheduleId}/resume")

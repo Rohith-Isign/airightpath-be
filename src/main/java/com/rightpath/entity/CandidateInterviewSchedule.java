@@ -104,7 +104,7 @@ public class CandidateInterviewSchedule {
 	private InterviewPhase currentPhase = InterviewPhase.INTRODUCTION;
 
 	/**
-	 * Which interview this is — L2 technical or L3 behavioural.
+	 * Which interview this is — L2 technical, L3 advanced technical or L4 managerial.
 	 *
 	 * <p>Null on every schedule created before rounds existed. Read it through
 	 * {@link #getEffectiveRound()} rather than directly: those rows are technical

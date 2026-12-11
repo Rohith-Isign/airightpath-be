@@ -439,9 +439,9 @@ public class InterviewEvaluationService {
     }
 
     /**
-     * How the grader must weigh evidence, by round. The two rounds are different interviews and cannot be marked by
-     * the same rules: a technical round is won on correct, deep answers and working code; a behavioural round on
-     * specific, owned examples. Both share the rule that an area nobody tested is not assessed.
+     * How the grader must weigh evidence, by round. The rounds are different interviews and cannot be marked by
+     * the same rules: the technical rounds (L2, L3) are won on correct, deep answers and working code; the managerial
+     * round (L4) on specific, owned examples. Both share the rule that an area nobody tested is not assessed.
      */
     static String gradingRules(com.rightpath.enums.InterviewRound round) {
         String shared = """
@@ -455,9 +455,9 @@ public class InterviewEvaluationService {
                 - In each area's feedback, name the specific thing the candidate got right or wrong, so a recruiter can
                   see exactly why the score is what it is.
                 """;
-        if (round == com.rightpath.enums.InterviewRound.L3_BEHAVIORAL) {
+        if (round == com.rightpath.enums.InterviewRound.L4_MANAGERIAL) {
             return shared + """
-                HOW TO GRADE A BEHAVIOURAL INTERVIEW:
+                HOW TO GRADE A MANAGERIAL (BEHAVIOURAL) INTERVIEW:
                 - Score on specific, concrete examples: a named situation, what the candidate personally decided and did,
                   the outcome, and what they learned. A general description of how they usually work is weak evidence.
                 - Ownership counts: "I decided and did" is stronger than "we". Taking responsibility for a failure and
@@ -466,7 +466,7 @@ public class InterviewEvaluationService {
                   usual ones), is a negative, not a neutral result.
                 - A competency that was never asked about is not assessed. Do not mark technical skill in this round.
                 ROLE REQUIREMENTS IN THIS ROUND (they replace the SKILL list described above): this round tests how
-                the person works, not what technology they know, and technical skills were assessed in L2. So
+                the person works, not what technology they know, and technical skills were assessed in L2 and L3. So
                 "expectedConcepts" lists the BEHAVIOURAL requirements of this role, never its technical skills:
                 - RESPONSIBILITY: what the job description says the person will do that depends on how they work
                   (owning deliverables, working with stakeholders or clients, mentoring, handling production issues
@@ -478,7 +478,19 @@ public class InterviewEvaluationService {
                 Usually 6 to 10 requirements; mark the ones the role cannot do without as CORE.
                 """;
         }
-        return shared + """
+        String advanced = round == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL ? """
+                THIS IS THE ADVANCED TECHNICAL ROUND (L3), taken after the candidate passed the basic L2 screen:
+                - Judge against the senior end of what this role and experience level need: depth, internals,
+                  design trade-offs, failure handling and correct, well-structured code. Basic recall earns little
+                  here; it was already established in L2.
+                - The "verdict" must state plainly whether this candidate is SUITABLE for this role, and why, in terms of
+                  the job description: which core requirements they showed at the depth the role needs and which they
+                  did not. A candidate who is sound but below the depth the role needs is not suitable for it, and the
+                  verdict says so.
+                - Calibrate to the experience level: a fresher is judged on strong fundamentals, clean code and
+                  reasoning; an experienced candidate on design, scale, trade-offs and ownership of production issues.
+                """ : "";
+        return shared + advanced + """
                 HOW TO GRADE A TECHNICAL INTERVIEW:
                 - Programming and coding areas are scored only from code the candidate wrote ([CODE] and [RUN OUTPUT]):
                   correctness, edge cases, complexity and quality. Talking about programming, naming libraries or

@@ -20,7 +20,7 @@ import com.rightpath.enums.PromptType;
  * <p>Hibernate maps {@code @Enumerated(EnumType.STRING)} on MySQL to a native
  * {@code ENUM} column listing the constants present when the table was created,
  * and {@code ddl-auto: update} never alters an existing column. Adding
- * {@code INTERVIEW_L2_TECHNICAL} and {@code INTERVIEW_L3_BEHAVIORAL} to
+ * {@code INTERVIEW_L2_TECHNICAL} and {@code INTERVIEW_L4_MANAGERIAL} to
  * {@link PromptType} therefore left the column as
  * {@code enum('APTITUDE','CODING','INTERVIEW')} — and saving a round prompt
  * answered 500. The round-prompt feature had never once worked.</p>
@@ -81,7 +81,7 @@ class JobPromptTypeStorageTest {
         List<String> names = List.of(PromptType.values()).stream().map(Enum::name).toList();
 
         assertTrue(names.contains("INTERVIEW_L2_TECHNICAL"));
-        assertTrue(names.contains("INTERVIEW_L3_BEHAVIORAL"));
+        assertTrue(names.contains("INTERVIEW_L4_MANAGERIAL"));
         assertEquals(3, names.stream().filter(n -> n.startsWith("INTERVIEW")).count(),
                 "INTERVIEW plus the two rounds — a fourth means the migration's length needs checking");
     }

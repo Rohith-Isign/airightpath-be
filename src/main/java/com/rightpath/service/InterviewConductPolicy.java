@@ -211,6 +211,9 @@ public class InterviewConductPolicy {
         rules.append('\n').append(tagProtocol()).append('\n');
         if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
             rules.append('\n').append(levelProtocol()).append('\n');
+        }
+        // Both technical rounds can set coding tasks, so both review the code that comes back.
+        if (schedule.getEffectiveRound().isTechnical()) {
             rules.append('\n').append(codeReviewProtocol()).append('\n');
         }
         // The level this job asks for, before any answer has moved it. Repeated

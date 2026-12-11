@@ -34,6 +34,9 @@ public class InterviewContextService {
     private final InterviewTemplateService templateService;
     private final InterviewLevelProgression levelProgression;
     private final CandidateNameResolver nameResolver;
+    /** Optional so the service can still be built by hand; without it L3 simply gets no earlier-round briefing. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PriorRoundProfileService priorRoundProfile;
 
     @Value("${interview.context-window-size:4}")
     private int contextWindowSize;
@@ -309,6 +312,13 @@ public class InterviewContextService {
         String difficultyGuidance = buildDifficultyGuidance(schedule);
         if (difficultyGuidance != null) {
             messages.add(Map.of("role", "system", "content", difficultyGuidance));
+        }
+
+        // Later rounds continue from the round before: who this candidate is and what was already found out, so L3
+        // greets them as a continuation (thanking them for L2) and goes straight to advanced questions.
+        String briefing = priorRoundProfile == null ? null : priorRoundProfile.briefingFor(schedule);
+        if (briefing != null) {
+            messages.add(Map.of("role", "system", "content", briefing));
         }
 
         // What is still unasked. The model cannot work this out for itself: it

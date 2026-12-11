@@ -25,6 +25,9 @@ public enum PromptType {
 	/** L2 — the technical round. */
 	INTERVIEW_L2_TECHNICAL,
 
-	/** L3 — the behavioural round, often called the HR round. */
-	INTERVIEW_L3_BEHAVIORAL
+	/** L3 — the advanced technical round. */
+	INTERVIEW_L3_ADVANCED_TECHNICAL,
+
+	/** L4 — the managerial (behavioural / HR) round. */
+	INTERVIEW_L4_MANAGERIAL
 }

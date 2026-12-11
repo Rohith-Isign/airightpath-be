@@ -174,6 +174,23 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     private int maxDurationMinutes;
 
     /**
+     * The longest the L2 round may run. L2 is the basic-to-intermediate screen and is kept to about an hour and a half;
+     * the deeper L3 round is not capped by this. 0 means no L2 cap.
+     */
+    @Value("${interview.l2.max-duration-minutes:90}")
+    private int l2MaxDurationMinutes;
+
+    /** The time limit that applies to one interview, in minutes: the shorter of the global and the round's own, 0 if none. */
+    private int limitMinutesFor(CandidateInterviewSchedule schedule) {
+        int roundLimit = schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                ? l2MaxDurationMinutes : 0;
+        if (roundLimit <= 0) {
+            return Math.max(0, maxDurationMinutes);
+        }
+        return maxDurationMinutes > 0 ? Math.min(roundLimit, maxDurationMinutes) : roundLimit;
+    }
+
+    /**
      * How long an interview left open with nobody in it is kept before it is closed on the candidate's behalf. Only
      * for interviews that were abandoned (a closed tab, a dead connection); it is far longer than any real interview.
      */
@@ -256,6 +273,14 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 .map(name -> "Hello " + name + ", and welcome.")
                 .orElse("Hello, and welcome.");
 
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+            // A continuation of L2, not a first meeting: thank them, and say the questions will go deeper.
+            return greeting.replace(", and welcome.", ", and welcome back.") + " Thank you for completing the L2 round. I'm "
+                    + (interviewer == null || interviewer.isBlank() ? "your interviewer" : interviewer)
+                    + ", and I'll be taking your L3 advanced technical interview today. This round goes deeper, with"
+                    + " more advanced technical and coding questions based on the role. Take a moment to think before"
+                    + " you speak if you need to. Let's begin.";
+        }
         return greeting + " I'm "
                 + (interviewer == null || interviewer.isBlank() ? "your interviewer" : interviewer)
                 + ", and I'll be taking your interview today. Answer in your own words, and take a moment to think"
@@ -530,7 +555,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         // Every interview opens with the candidate introducing themselves. The model was told so, but a later rule
         // ("ask the next skill at Basic") reached it on the first turn too and it opened on a technical question. The
         // opening is checked here, and replaced with the standard one if it is not an introduction.
-        if (!asksForIntroduction(parsedFirst.spokenText())) {
+        // L3 continues from L2, where the candidate already introduced themselves: it opens on the first advanced question.
+        if (schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                && !asksForIntroduction(parsedFirst.spokenText())) {
             log.info("Interview {}: the first question was not an introduction; using the standard opening",
                     schedule.getId());
             parsedFirst = new ParsedInterviewReply(INTRODUCTION_QUESTION, null, TurnKind.NEW_QUESTION, null, false);
@@ -1204,11 +1231,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
 
     private LocalDateTime expiryOf(CandidateInterviewSchedule schedule) {
         // No limit configured: there is no moment the interview runs out.
-        if (maxDurationMinutes <= 0) {
+        int limit = limitMinutesFor(schedule);
+        if (limit <= 0) {
             return null;
         }
         LocalDateTime startedAt = schedule.getStartedAt();
-        return startedAt == null ? LocalDateTime.now(java.time.ZoneOffset.UTC) : startedAt.plusMinutes(maxDurationMinutes);
+        return startedAt == null ? LocalDateTime.now(java.time.ZoneOffset.UTC) : startedAt.plusMinutes(limit);
     }
 
     /**
@@ -2394,6 +2422,19 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 staleInterviews.add(unanchored);
             }
         }
+        LocalDateTime now = LocalDateTime.now(java.time.ZoneOffset.UTC);
+        int shortest = java.util.stream.IntStream.of(maxDurationMinutes, l2MaxDurationMinutes)
+                .filter(m -> m > 0).min().orElse(0);
+        LocalDateTime cutoff = shortest > 0 ? now.minusMinutes(shortest) : now.minusHours(abandonedAfterHours);
+        // Fetched at the shortest limit, then held to each interview's own: an L3 started 100 minutes ago is not stale.
+        List<CandidateInterviewSchedule> staleInterviews = scheduleRepo
+                .findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff).stream()
+                .filter(s -> {
+                    int limit = limitMinutesFor(s);
+                    LocalDateTime own = limit > 0 ? now.minusMinutes(limit) : now.minusHours(abandonedAfterHours);
+                    return s.getStartedAt() != null && s.getStartedAt().isBefore(own);
+                })
+                .toList();
 
         List<Long> timedOutIds = new java.util.ArrayList<>();
         for (CandidateInterviewSchedule schedule : staleInterviews) {

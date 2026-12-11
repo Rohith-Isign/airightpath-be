@@ -14,9 +14,17 @@ package com.rightpath.enums;
  */
 public enum InterviewRound {
 
-    L2_TECHNICAL("L2 — Technical", PromptType.INTERVIEW_L2_TECHNICAL),
+    /** Basic to intermediate technical screen, kept short (see {@code interview.l2.max-duration-minutes}). */
+    L2_TECHNICAL("L2 — Technical", PromptType.INTERVIEW_L2_TECHNICAL, true),
 
-    L3_BEHAVIORAL("L3 — Behavioural", PromptType.INTERVIEW_L3_BEHAVIORAL);
+    /**
+     * The deeper, advanced technical round for candidates who passed L2: expert questions and coding, taken from the
+     * job description and from what L2 already showed, ending in a verdict on whether the person suits the role.
+     */
+    L3_ADVANCED_TECHNICAL("L3 — Advanced Technical", PromptType.INTERVIEW_L3_ADVANCED_TECHNICAL, true),
+
+    /** Behavioural, leadership and culture-fit round, the one often called the HR / manager round. */
+    L4_MANAGERIAL("L4 — Managerial", PromptType.INTERVIEW_L4_MANAGERIAL, false);
 
     /**
      * The round a schedule belongs to when it does not say.
@@ -30,10 +38,34 @@ public enum InterviewRound {
 
     private final String displayName;
     private final PromptType promptType;
+    private final boolean technical;
 
-    InterviewRound(String displayName, PromptType promptType) {
+    InterviewRound(String displayName, PromptType promptType, boolean technical) {
         this.displayName = displayName;
         this.promptType = promptType;
+        this.technical = technical;
+    }
+
+    /**
+     * Whether this round tests technical skill: it is marked on technical grading rules and the candidate may be asked
+     * to write code. False for the managerial round.
+     */
+    public boolean isTechnical() {
+        return technical;
+    }
+
+    /** "L2", "L3" or "L4": the tag used in emails, reports and integrations. */
+    public String shortName() {
+        return name().substring(0, 2);
+    }
+
+    /** The round that must be passed before this one is offered, or null for the first round. */
+    public InterviewRound previous() {
+        return switch (this) {
+            case L2_TECHNICAL -> null;
+            case L3_ADVANCED_TECHNICAL -> L2_TECHNICAL;
+            case L4_MANAGERIAL -> L3_ADVANCED_TECHNICAL;
+        };
     }
 
     /** Label for screens and emails. */

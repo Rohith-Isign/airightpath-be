@@ -68,7 +68,7 @@ class InterviewStartResolvesChosenScheduleTest {
 
     @Test
     void theChosenScheduleIsUsed() {
-        CandidateInterviewSchedule chosen = schedule(7L, CANDIDATE, InterviewRound.L3_BEHAVIORAL);
+        CandidateInterviewSchedule chosen = schedule(7L, CANDIDATE, InterviewRound.L4_MANAGERIAL);
         when(scheduleRepo.findById(7L)).thenReturn(Optional.of(chosen));
 
         assertEquals(7L, resolve(CANDIDATE, 7L).getId());
