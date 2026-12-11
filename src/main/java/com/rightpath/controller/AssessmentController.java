@@ -68,6 +68,10 @@ public class AssessmentController {
 	@Autowired
 	private ResultRepository resultRepository;
 
+	/** Keeps a candidate to their own L1 results, and only once L1 is released to them. */
+	@Autowired
+	private com.rightpath.service.learning.ResultVisibilityGuard resultGuard;
+
 	@Autowired
 	private com.rightpath.util.BusinessSchedule businessSchedule;
 
@@ -455,8 +459,11 @@ public class AssessmentController {
 	@GetMapping("/get-results")
 	public ResponseEntity<List<Result>> getResultsByEmailAndJobPrefix(
 	    @RequestParam String email,
-	    @RequestParam String jobPrefix
+	    @RequestParam String jobPrefix,
+	    org.springframework.security.core.Authentication authentication
 	) {
+	    // Staff read anyone's; a candidate only their own, and only when L1 is released to them for this job.
+	    resultGuard.requireVisible(authentication, email, jobPrefix, com.rightpath.enums.ResultLevel.L1);
 	    try {
 	        List<Result> results = assessmentService.getResultsByEmailAndJobPrefix(email, jobPrefix);
 	        return ResponseEntity.ok(results);
@@ -505,9 +512,14 @@ public class AssessmentController {
 	 * @return The Result entity if found, or a 404 response if not found.
 	 */
 	@GetMapping("/get-results-by-id/{id}")
-	public ResponseEntity<?> getResultById(@PathVariable Long id) {
+	public ResponseEntity<?> getResultById(@PathVariable Long id,
+			org.springframework.security.core.Authentication authentication) {
 		Optional<Result> result = assessmentService.getResultById(id);
 		if (result.isPresent()) {
+			// Any id was readable by any signed-in user before. Now: staff, or the candidate it belongs to with L1
+			// released to them.
+			resultGuard.requireVisible(authentication, result.get().getCandidateEmail(), result.get().getJobPrefix(),
+					com.rightpath.enums.ResultLevel.L1);
 			return result.map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).build());
 		} else {
 			log.warn("Result {} not found", id);

@@ -74,6 +74,13 @@ public interface JobPostRepository extends JpaRepository<JobPost, Long>, JpaSpec
     Optional<JobPost> findByJobPrefix(String jobPrefix);
 
     /**
+     * The newest open postings (not removed, deadline not passed), bounded.
+     * Used to suggest roles a candidate's skills already fit.
+     */
+    java.util.List<JobPost> findTop50ByDeletedAtIsNullAndApplicationDeadlineGreaterThanEqualOrderByIdDesc(
+            java.time.LocalDate today);
+
+    /**
      * Lists every distinct {@code jobType} value stored, with how many postings
      * use it.
      *

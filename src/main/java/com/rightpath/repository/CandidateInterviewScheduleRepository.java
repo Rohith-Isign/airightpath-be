@@ -51,6 +51,13 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 	        String jobPrefix, String email);
 
 	/**
+	 * A candidate's finished, evaluated interviews that still stand, newest first.
+	 * The evidence the learning platform builds skill gaps from.
+	 */
+	List<CandidateInterviewSchedule> findByEmailIgnoreCaseAndAttemptStatusAndEvaluationJsonIsNotNullAndDeletedAtIsNullOrderByEndedAtDesc(
+	        String email, AttemptStatus attemptStatus);
+
+	/**
 	 * Add one camera recording part to the interview's list, in the database.
 	 *
 	 * <p>A single UPDATE that touches only this column, rather than reading the

@@ -20,6 +20,7 @@ import com.zaxxer.hikari.HikariDataSource;
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
         "aws.s3.access-key=test-access-key",
+        "rightpath.learning.prewarm-lessons=false",
         "aws.s3.secret-key=test-secret-key",
         "app.datasource.replica.enabled=true",
         "app.datasource.replica.jdbc-url=${spring.datasource.url}",
