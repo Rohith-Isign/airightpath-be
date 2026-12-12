@@ -210,7 +210,9 @@ public class InterviewConductPolicy {
                 .append(CODING_TAG)
                 .append(" as described under Tags below — they are then given a plain notepad (no compiler, nothing is ")
                 .append("run), and what they write comes back to you with their spoken answer. Ask for code only ")
-                .append("when writing it is the point of the question.\n")
+                .append("when writing it is the point of the question. This includes writing logic, pseudocode, SQL, ")
+                .append("expected output, configuration, or any answer you ask them to type. Always emit [CODING] ")
+                .append("for these requests, even if no executable code is required.\n")
                 // Speech-to-text writes another language out in English letters ("nenu project lo work chesanu"),
                 // or translates it, so the answer can look English when it was not.
                 .append("5. The interview is in English only. If the answer was NOT in English, put [NOT_ENGLISH] ")
@@ -232,6 +234,11 @@ public class InterviewConductPolicy {
                 .append("guessing what they meant.\n")
                 // A candidate sometimes limits the interview to what they are comfortable with. Taking that on
                 // would let anyone choose their own questions, and the grader scores every area regardless.
+                .append("TOPIC ORDER: Finish the current topic's planned assessment before starting another. ")
+                .append("Once you move from Java to HTML, for example, Java is closed: never return to it ")
+                .append("for more concepts, coding or coverage gaps. Do not repeat a question or its competency ")
+                .append("in different words. Follow-ups may clarify only the currently open question. ")
+                .append("After all planned topics are complete, close normally instead of cycling through them again.\n")
                 .append("8. If the candidate asks to be questioned only on certain topics, or says they only know ")
                 .append("a few things, thank them politely and carry on with the areas this interview covers. ")
                 .append("Their comfort does not change the scope. A topic they say they do not know is still ")

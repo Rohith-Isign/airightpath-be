@@ -673,17 +673,29 @@ public class InterviewLevelProgression {
                 }
             }
         }
-        if (lastAsked != null && !isComplete(entries, required, states, lastAsked, maxQuestions)) {
+        if (lastAsked != null && !closedSkills(entries, required).contains(lastAsked)
+                && !isComplete(entries, required, states, lastAsked, maxQuestions)) {
             return lastAsked;
         }
-        final String last = lastAsked;
-        return required.stream().filter(s -> !isComplete(entries, required, states, s, maxQuestions))
-                .filter(s -> !states.containsKey(s) && !s.equals(last))
-                .findFirst()
-                .orElseGet(() -> required.stream()
-                        .filter(s -> !isComplete(entries, required, states, s, maxQuestions))
-                        .filter(s -> !shareSpent(entries, required, states, s, maxQuestions))
-                        .findFirst().orElse(null));
+        java.util.Set<String> closed = closedSkills(entries, required);
+        return required.stream()
+                .filter(s -> !closed.contains(s))
+                .filter(s -> !isComplete(entries, required, states, s, maxQuestions))
+                .findFirst().orElse(null);
+    }
+
+    /** Once a different skill starts, the previous block stays closed, including after reconnects. */
+    public static java.util.Set<String> closedSkills(List<VoiceConversationEntry> entries, List<String> required) {
+        java.util.Set<String> closed = new java.util.LinkedHashSet<>();
+        String active = null;
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() != ConversationRole.INTERVIEWER || entry.getSkill() == null) continue;
+            String skill = canonical(entry.getSkill(), required);
+            if (skill == null || closed.contains(skill)) continue;
+            if (active != null && !active.equals(skill)) closed.add(active);
+            active = skill;
+        }
+        return closed;
     }
 
     /** As {@link #isComplete}, also counting a skill whose share of the question limit is spent. */
@@ -741,7 +753,8 @@ public class InterviewLevelProgression {
     /** As above; a skill whose share of the question limit is spent counts as done. */
     public List<String> unfinished(List<VoiceConversationEntry> entries, List<String> required, int maxQuestions) {
         Map<String, SkillState> states = compute(entries, required);
-        return required.stream().filter(s -> !isDone(states.get(s)))
+        return required.stream().filter(s -> !closedSkills(entries, required).contains(s))
+                .filter(s -> !isDone(states.get(s)))
                 .filter(s -> !shareSpent(entries, required, states, s, maxQuestions)).toList();
     }
 
@@ -783,6 +796,7 @@ public class InterviewLevelProgression {
         List<String> open = unfinished(entries, required, maxQuestions);
         List<String> codingGaps = new ArrayList<>();
         for (String skill : required) {
+            if (closedSkills(entries, required).contains(skill)) continue;
             List<String> owed = codingOwed(entries, required, skill);
             if (!owed.isEmpty()) {
                 codingGaps.add(skill + " at " + String.join(" and ", owed));
@@ -830,6 +844,8 @@ public class InterviewLevelProgression {
                 .append("The job's skills are: ").append(String.join(", ", required))
                 .append(". Tag [SKILL] with one of these names only. Never assess a skill or domain outside this list ")
                 .append("(scoring categories such as Logical Reasoning are not skills to interview on).\n");
+        sb.append("Closed skill blocks (never return to these, even to fill coverage gaps): ")
+                .append(String.join(", ", closedSkills(entries, required))).append(".\n");
         if (current == null) {
             sb.append("Every skill has been taken as far as the candidate can go and its coding is done. Complete any ")
                     .append("remaining coding requirement, then close.");
@@ -873,6 +889,7 @@ public class InterviewLevelProgression {
                 .append("yet tested for ").append(current);
         sb.append(tested.isEmpty() ? "." : ". Already tested: " + String.join("; ", tested) + ".");
         List<String> after = required.stream().filter(s -> !s.equals(current))
+                .filter(s -> !closedSkills(entries, required).contains(s))
                 .filter(s -> !isComplete(entries, required, states, s, maxQuestions)).toList();
         if (!after.isEmpty()) {
             sb.append("\nStill to come, in this order unless the resume shows a later one is the candidate's stronger ")

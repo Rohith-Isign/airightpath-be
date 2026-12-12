@@ -327,6 +327,8 @@ class VoiceInterviewReliabilityTest {
 
     @Test
     void nonEnglishTranscriptEmitsUiWarningAndRetriesInEveryRound() {
+        var ai = (OpenAiStreamingService) ReflectionTestUtils.getField(service, "openAiStreamingService");
+        when(ai.confirmNotEnglish(any(), any(), any())).thenReturn(true);
         long id = 200;
         for (InterviewRound round : InterviewRound.values()) {
             CandidateInterviewSchedule current = schedule(id, AttemptStatus.IN_PROGRESS);
@@ -357,6 +359,44 @@ class VoiceInterviewReliabilityTest {
     }
 
     @Test
+    void repeatedCurrentRoundQuestionIsRejectedWhenRegenerationFails() {
+        CandidateInterviewSchedule current = schedule(301L, AttemptStatus.IN_PROGRESS);
+        String question = "Explain how a database index speeds up a query?";
+        when(entryRepo.findByInterviewScheduleIdOrderByTimestampAsc(301L)).thenReturn(List.of(
+                com.rightpath.entity.VoiceConversationEntry.builder()
+                        .role(com.rightpath.enums.ConversationRole.INTERVIEWER)
+                        .content(question).build(),
+                com.rightpath.entity.VoiceConversationEntry.builder()
+                        .role(com.rightpath.enums.ConversationRole.CANDIDATE)
+                        .content("It reduces the rows scanned.").build()));
+        var reply = new com.rightpath.dto.voice.ParsedInterviewReply(question, 6,
+                com.rightpath.enums.TurnKind.NEW_QUESTION, null, false);
+        assertThrows(IllegalStateException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "withoutRepeat", current, reply, "next turn"));
+    }
+
+    @Test
+    void aReturnToCompletedJavaIsRejectedEvenWhenItsQuestionIsNew() {
+        var context = (InterviewContextService) ReflectionTestUtils.getField(service, "contextService");
+        CandidateInterviewSchedule current = schedule(302L, AttemptStatus.IN_PROGRESS);
+        when(context.requiredSkills(current)).thenReturn(List.of("Java", "HTML"));
+        when(context.canonicalSkill(current, "Java")).thenReturn("Java");
+        when(entryRepo.findByInterviewScheduleIdOrderByTimestampAsc(302L)).thenReturn(List.of(
+                com.rightpath.entity.VoiceConversationEntry.builder()
+                        .role(com.rightpath.enums.ConversationRole.INTERVIEWER)
+                        .skill("Java").content("Explain inheritance").build(),
+                com.rightpath.entity.VoiceConversationEntry.builder()
+                        .role(com.rightpath.enums.ConversationRole.INTERVIEWER)
+                        .skill("HTML").content("Explain semantic elements").build()));
+        var reply = new com.rightpath.dto.voice.ParsedInterviewReply(
+                "How does garbage collection work?", 6,
+                com.rightpath.enums.TurnKind.NEW_QUESTION, "Technical", false,
+                "BASIC", false, "Java", false, "garbage collection");
+        assertThrows(IllegalStateException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "withoutRepeat", current, reply, "next turn"));
+    }
+
+    @Test
     void mixedLanguageModelFlagsAreConfirmedInsteadOfDiscardedByEnglishWordCount() {
         var ai = (OpenAiStreamingService) ReflectionTestUtils.getField(service, "openAiStreamingService");
         String mixed = "I used this in my project porque necesitaba mejorar el rendimiento and it worked well.";
@@ -367,5 +407,14 @@ class VoiceInterviewReliabilityTest {
         when(ai.confirmNotEnglish(any(), eq(english), eq(english))).thenReturn(false);
         assertFalse(service.answerNeedsEnglishReminder(english, true));
         assertFalse(service.answerNeedsEnglishReminder(english, false));
+    }
+
+    @Test
+    void unconfirmedLanguageWarningNeverSurvivesAsAZeroScoreOnFailure() {
+        CandidateInterviewSchedule current = schedule(400L, AttemptStatus.IN_PROGRESS);
+        var reply = service.replaceUnconfirmedLanguageReply(current, "next turn");
+        assertFalse(reply.notEnglish());
+        assertFalse(reply.hasScore());
+        assertFalse(reply.spokenText().contains("English"));
     }
 }

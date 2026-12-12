@@ -1008,12 +1008,6 @@ public void updateJobApplicationByJobPrefixAndEmail(JobApplicationForCandidateDT
 	        emailParams.put("mobileNumber", application.getMobileNumber());
 
 	        emailService.sendUniversalEmail(EmailType.REJECTION, emailParams);
-
-	        whatsAppService.sendWhatsAppMessage(
-	                application.getMobileNumber(),
-	                WhatsAppService.MessageType.REJECTION,
-	                application.getFirstName() + " " + application.getLastName()
-	            );
 	    }
 
 	    
@@ -1059,12 +1053,6 @@ public void updateJobApplicationByJobPrefixAndEmail(JobApplicationForCandidateDT
 	        emailParams.put("mobileNumber", application.getMobileNumber());
 
 	        emailService.sendUniversalEmail(EmailType.WRITTEN_TEST_SUCCESS, emailParams);
-
-	        whatsAppService.sendWhatsAppMessage(
-	                application.getMobileNumber(),
-	                WhatsAppService.MessageType.SHORTLIST,
-	                application.getFirstName() + " " + application.getLastName()
-	            );
 	    }
 
 	    @Override

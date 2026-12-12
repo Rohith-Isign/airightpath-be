@@ -241,14 +241,16 @@ public class AudioTranscriptionService {
         if (!detectLanguage) {
             return;
         }
+        String generation = sharedState.get(languageGenerationKey(scheduleId)).orElse("0");
         java.util.concurrent.CompletableFuture.runAsync(() -> {
             String[] found = openAiStreamingService.detectLanguage(audioData, "probe.webm").orElse(null);
             boolean wholeClip = found != null && clearlyForeign(found)
                     && openAiStreamingService.confirmNotEnglish(found[0], found[1], "");
-            if (!wholeClip
-                    && !containsOtherLanguage(openAiStreamingService.transcribeVerbatim(audioData, "probe.webm"))) {
-                return;
+            if (!wholeClip) {
+                String verbatim = openAiStreamingService.transcribeVerbatim(audioData, "probe.webm");
+                if (!confirmedOtherLanguage(verbatim, "")) return;
             }
+            if (!generation.equals(sharedState.get(languageGenerationKey(scheduleId)).orElse("0"))) return;
             log.info("Interview {}: another language heard while answering", scheduleId);
             messagingTemplate.convertAndSend("/topic/interview/" + scheduleId + "/language-warning",
                     Map.of("live", true));
@@ -258,9 +260,17 @@ public class AudioTranscriptionService {
         });
     }
 
+    /** A different script is only a clue: Indian English is often transcribed into an Indian script. */
+    boolean confirmedOtherLanguage(String verbatim, String englishText) {
+        return containsOtherLanguage(verbatim)
+                && openAiStreamingService.confirmNotEnglish("a non-English language or mixed-language speech",
+                        verbatim, englishText);
+    }
+
     /** Notes a chunk that holds even a word of another language, and warns the candidate. */
     private void countMixed(Long scheduleId, int chunkIndex, String generation, byte[] audioData, String filename) {
-        if (!containsOtherLanguage(openAiStreamingService.transcribeVerbatim(audioData, filename))
+        String verbatim = openAiStreamingService.transcribeVerbatim(audioData, filename);
+        if (!confirmedOtherLanguage(verbatim, "")
                 || !generation.equals(sharedState.get(languageGenerationKey(scheduleId)).orElse("0"))) {
             return;
         }
@@ -282,6 +292,8 @@ public class AudioTranscriptionService {
             // Each recording numbers its chunks from 0, so this is the start of a new attempt at an answer.
             if (chunkIndex == 0) {
                 resetLanguageCheck(sharedState, scheduleId);
+                // The same short answer to a new question is legitimate, not a duplicate audio chunk.
+                sharedState.delete(lastPublishedKey(scheduleId));
             }
             String filename = String.format("chunk_%d.webm", chunkIndex);
             // The candidate's name and the technical terms they are likely to say (job, resume, question in hand), so
@@ -321,19 +333,11 @@ public class AudioTranscriptionService {
                                 languageFinishedKey(scheduleId, generation), LAST_PUBLISHED_TTL));
             }
             TranscriptionResult result = openAiStreamingService.transcribe(audioData, filename, hint);
-            // The speech model sometimes says its hint back on a short or quiet chunk ("The speaker's name is
-            // Sai."), which is not something the candidate said.
-            if (hint != null && result.getText() != null && result.getText().contains("speaker's name is")) {
-                result = new TranscriptionResult(
-                        result.getText().replaceAll("(?i)the speaker's name is [^.]*\\.?", "").trim(),
-                        result.getDuration(), result.getWords());
-            }
-
-            // On a silent or very quiet chunk the model can say its hint back ("A technical interview answer
-            // mentioning Java, Spring Boot..."): nothing the candidate said.
             if (hint != null && TranscriptionVocabulary.echoesHint(result.getText(), hint)) {
-                log.info("Dropped chunk {} for schedule {}: it was the speech hint said back", chunkIndex, scheduleId);
-                result = new TranscriptionResult("", result.getDuration(), result.getWords());
+                log.info("Re-transcribing chunk {} for schedule {} without vocabulary: suspected hint leakage",
+                        chunkIndex, scheduleId);
+                // Re-decode the same audio. Never simply drop a valid short answer or guess replacement words.
+                result = openAiStreamingService.transcribe(audioData, filename, null);
             }
             // Technical terms the model still spells its own way ("my sequel", "Java script", "J D B C").
             if (result.getText() != null && !result.getText().isBlank()) {

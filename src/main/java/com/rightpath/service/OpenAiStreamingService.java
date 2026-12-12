@@ -501,7 +501,7 @@ public class OpenAiStreamingService {
      * spells the English words in that script. Read as text, the two are easy to tell apart: real Telugu has Telugu
      * grammar and words; transliterated English is English words, in English order, in Telugu letters. The English
      * transcript of the same audio is given too. True when it was the other language. When the question cannot be
-     * asked, the detection stands, as it did before.</p>
+     * asked or is inconclusive, no warning is issued.</p>
      */
     public boolean confirmNotEnglish(String language, String nativeText, String englishText) {
         String prompt = "A speech recognizer listened to part of a spoken job-interview answer.\n"
@@ -514,20 +514,22 @@ public class OpenAiStreamingService {
                 + "Was the speaker really speaking " + language + " (its own grammar and words, perhaps with a few "
                 + "English technical terms), or speaking English (perhaps accented, perhaps with a word or two of "
                 + language + ")? Substantive non-English phrases mixed into an otherwise English answer count as other. "
-                + "An accent, a name, or isolated technical terms do not count as another language. "
+                + "Indian English, Indian pronunciation, regional accents, imperfect English grammar, a name, "
+                + "or isolated technical terms are English, not violations. Require clear non-English phrases. "
+                + "When uncertain, classify as english; never infer language solely from the script. "
                 + "Reply with JSON only: {\"spoken\": \"english\"} or {\"spoken\": \"other\"}.";
         try {
             String reply = chatCompletion(List.of(
                     Map.of("role", "system", "content", "You identify the language a person was speaking. JSON only."),
                     Map.of("role", "user", "content", prompt)), 30, 0.0, true, 1);
             if (reply == null || reply.isBlank()) {
-                return true;
+                return false;
             }
             String spoken = objectMapper.readTree(reply).path("spoken").asText("");
-            return !"english".equalsIgnoreCase(spoken.trim());
+            return "other".equalsIgnoreCase(spoken.trim());
         } catch (Exception e) {
-            log.debug("Could not confirm the language of a chunk; keeping the detection", e);
-            return true;
+            log.debug("Could not confirm the language of a chunk; no language warning issued", e);
+            return false;
         }
     }
 

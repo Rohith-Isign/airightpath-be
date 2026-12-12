@@ -79,15 +79,6 @@ public class InterviewReplyParser {
     private static final Pattern OTHER_TYPE_TAG = Pattern.compile(
             "\\[\\s*(THEORY|NON-TECH)\\s*\\]", Pattern.CASE_INSENSITIVE);
 
-    /**
-     * An instruction to write, implement or correct code: a verb, then within a short span what is to be written.
-     * "Fix", "correct" and the like are included, so a request to correct submitted code opens the notepad too.
-     */
-    private static final Pattern ASKS_FOR_CODE = Pattern.compile(
-            "\\b(write|implement|code up|create|develop|fix|correct|rewrite|debug)\\b[^.?!\\n]{0,60}"
-                    + "\\b(function|program|method|class|script|query|algorithm|snippet|code)\\b",
-            Pattern.CASE_INSENSITIVE);
-
     private final InterviewConductPolicy conductPolicy;
 
     public InterviewReplyParser(InterviewConductPolicy conductPolicy) {
@@ -159,10 +150,11 @@ public class InterviewReplyParser {
         if (!coding.find()) {
             // The editor follows the model's tag. A model that forgets it while plainly asking for code ("Write a
             // function that...") left the candidate with nowhere to write, so that one clear shape is recognised;
-            // anything the model tagged as another type, and every spoken question, is left alone.
+            // An explicit writing request wins over an incorrect THEORY tag; spoken explanations stay closed.
             String tidy = tidy(text);
-            if (!OTHER_TYPE_TAG.matcher(tidy).find() && ASKS_FOR_CODE.matcher(tidy).find()) {
-                return (InterviewConductPolicy.CODING_TAG + " " + tidy).trim();
+            if (WrittenAnswerIntent.requiresWriting(tidy)) {
+                return (InterviewConductPolicy.CODING_TAG + " "
+                        + OTHER_TYPE_TAG.matcher(tidy).replaceAll("").trim()).trim();
             }
             return tidy;
         }

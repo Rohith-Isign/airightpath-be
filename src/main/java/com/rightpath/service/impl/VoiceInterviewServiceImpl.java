@@ -911,6 +911,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
 
             ParsedInterviewReply parsed = replyParser.parse(reply);
             final boolean modelReportedNotEnglish = parsed.notEnglish();
+            final boolean initialAnswerNotEnglish = !skipped && !answeringClosing
+                    && (lastAnswerMarkedNotEnglish(scheduleId)
+                            || answerNeedsEnglishReminder(request.getTranscript(), modelReportedNotEnglish));
+            if (modelReportedNotEnglish && !initialAnswerNotEnglish && !skipped && !answeringClosing) {
+                parsed = replaceUnconfirmedLanguageReply(current, turnPrompt);
+            }
 
             // A coding question has to come with its examples. The prompt asks for two, but the model leaves them
             // off some problems, and the candidate is then left guessing the input and output they must handle.
@@ -962,7 +968,6 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             if (introductionReask == null && !inviteQuestion && !parsed.closing()) {
                 parsed = withoutRepeat(current, parsed, turnPrompt);
             }
-            final String checkedForRepeat = parsed.spokenText();
 
             // The resume questions come first and check the resume; they do not count towards a skill's levels, so
             // whatever skill or level the model put on one is taken off.
@@ -997,10 +1002,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // Was the answer just given not in English? Either the speech check found it (the answer was saved
             // marked), or the interviewer saw it in the text and the text is not plainly English. Decided once
             // here, so the spoken notice, the score and the on-screen alert all agree.
-            boolean answerNotEnglish = !skipped && !answeringClosing
-                    && (lastAnswerMarkedNotEnglish(scheduleId)
-                            || answerNeedsEnglishReminder(request.getTranscript(),
-                                    modelReportedNotEnglish || parsed.notEnglish()));
+            boolean answerNotEnglish = initialAnswerNotEnglish
+                    || (!skipped && !answeringClosing && !modelReportedNotEnglish && parsed.notEnglish()
+                            && answerNeedsEnglishReminder(request.getTranscript(), true));
+            if (parsed.notEnglish() && !answerNotEnglish && !skipped && !answeringClosing) {
+                parsed = replaceUnconfirmedLanguageReply(current, turnPrompt);
+            }
             if (answerNotEnglish && !parsed.closing()) {
                 parsed = withEnglishNotice(parsed);
             }
@@ -1056,7 +1063,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // The plan, coverage and completion checks above may have had the question written again; the new one is
             // checked for repeats as well, since a question already done came back that way.
             if (!finished && !parsed.closing() && introductionReask == null && !inviteQuestion
-                    && !moreQuestionsWelcome && !closingAsked && !parsed.spokenText().equals(checkedForRepeat)) {
+                    && !moreQuestionsWelcome && !closingAsked) {
                 parsed = withoutRepeat(current, parsed, turnPrompt);
             }
 
@@ -1359,7 +1366,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         try {
             long foreign = sharedState.get(AudioTranscriptionServiceKeys.foreign(scheduleId))
                     .map(Long::parseLong).orElse(0L);
-            if (!com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript) && foreign == 0 && sharedState.get(
+            boolean confirmedTranscript = com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)
+                    && openAiStreamingService.confirmNotEnglish("a non-English language", transcript, transcript);
+            if (!confirmedTranscript && foreign == 0 && sharedState.get(
                     com.rightpath.service.AudioTranscriptionService.languageMixedKey(scheduleId)).isEmpty()) {
                 return false;
             }
@@ -1676,18 +1685,33 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         return common * 4 >= words.length;
     }
 
+    /** A rejected language guess must not survive as a spoken warning or a language-based zero score. */
+    ParsedInterviewReply replaceUnconfirmedLanguageReply(CandidateInterviewSchedule schedule, String turnPrompt) {
+        try {
+            String corrected = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
+                    turnPrompt + "\nLanguage verification did NOT confirm non-English speech. Indian English, accents "
+                    + "and imperfect English grammar are allowed. Reassess the original answer normally. Do NOT "
+                    + "issue a language warning, use [NOT_ENGLISH], or assign zero for language. Continue the interview "
+                    + "with the appropriate question and tags, based only on the answer's actual content."));
+            if (corrected != null && !corrected.isBlank()) {
+                ParsedInterviewReply reply = replyParser.parse(corrected);
+                if (!reply.notEnglish()) return reply;
+            }
+        } catch (Exception e) {
+            log.warn("Could not regenerate an unconfirmed language warning for interview {}", schedule.getId(), e);
+        }
+        // No penalty for a failed language check or regeneration.
+        return new ParsedInterviewReply("Sorry, I had a technical problem processing that answer. "
+                + "Could you please give your answer again?", null, TurnKind.REPHRASE, null, false);
+    }
+
     /** A mixed-language answer can contain many English words. Confirm it rather than suppressing the alert. */
     boolean answerNeedsEnglishReminder(String transcript, boolean modelReported) {
-        if (com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)) {
-            return true;
-        }
-        if (!modelReported) {
+        if (transcript == null || transcript.isBlank()
+                || (!modelReported && !com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript))) {
             return false;
         }
-        if (!looksEnglish(transcript)) {
-            return true;
-        }
-        // Avoid flagging an off-topic but English answer, without treating an English word count as proof.
+        // Neither a script nor the interviewer's tag proves the spoken language. Confirm before alerting/scoring.
         return openAiStreamingService.confirmNotEnglish("a non-English language or a mixture of languages",
                 transcript, transcript);
     }
@@ -1915,7 +1939,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         return found;
     }
 
-    /** Asks once for the question the plan calls for; the original stands if the second try does not match either. */
+    /** Regenerate an off-plan question rather than allowing a premature topic switch. */
     private ParsedInterviewReply askToFollowPlan(CandidateInterviewSchedule schedule, ParsedInterviewReply original,
             String turnPrompt, String problem,
             com.rightpath.service.InterviewLevelProgression.Expected expected, java.util.List<String> required) {
@@ -1943,16 +1967,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             log.warn("Could not bring interview {} back to its plan", schedule.getId(), e);
         }
         log.warn("Interview {}: the question still did not follow the plan after one retry", schedule.getId());
-        // It goes out as it is, but filed under the skill it really asks about, so the answer (or a skip) counts
-        // there and the next question does not swing back to the skill the tag wrongly named.
-        String announced = announcedSkillSwitch(original.spokenText(), required);
-        if (announced != null && !announced.equals(
-                com.rightpath.service.InterviewLevelProgression.canonical(original.skill(), required))) {
-            return new ParsedInterviewReply(original.spokenText(), original.answerScore(), original.turnKind(),
-                    original.topic(), original.closing(), original.level(), original.codeMismatch(), announced,
-                    original.notEnglish(), original.competency());
-        }
-        return original;
+        throw new IllegalStateException("Could not generate a question following the active topic plan; retry this turn.");
     }
 
     /** Said first, every time an answer was not in English, before the interviewer re-asks the question. */
@@ -2157,10 +2172,25 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         if (earlier == null) {
             earlier = contextService.repeatedPriorRoundQuestion(schedule, reply.spokenText());
         }
+        if (earlier == null && !isFollowUp(reply) && repeatsCompetency(schedule, reply)) {
+            earlier = "Already assessed competency " + reply.competency();
+        }
+        if (earlier == null && returnsToClosedSkill(schedule, reply)) {
+            earlier = "Completed topic " + reply.skill() + ". Stay on the current topic; do not return to a closed topic";
+        }
         return earlier == null ? reply : askForUnaskedQuestion(schedule, reply, turnPrompt, earlier);
     }
 
-    /** Asks once for a question not asked before; the original stands if the second try repeats too. */
+    private boolean returnsToClosedSkill(CandidateInterviewSchedule schedule, ParsedInterviewReply reply) {
+        var required = contextService.requiredSkills(schedule);
+        var closed = com.rightpath.service.InterviewLevelProgression.closedSkills(
+                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), required);
+        String skill = contextService.canonicalSkill(schedule, reply.skill());
+        String announced = announcedSkillSwitch(reply.spokenText(), required);
+        return closed.contains(skill) || closed.contains(announced);
+    }
+
+    /** Regenerate a repeated question; never publish the invalid original if regeneration fails. */
     private ParsedInterviewReply askForUnaskedQuestion(CandidateInterviewSchedule schedule,
             ParsedInterviewReply original, String turnPrompt, String earlier) {
         try {
@@ -2168,7 +2198,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             String reply = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
                     turnPrompt + "\n\nYour question repeats one already asked in this interview or the prior L2 round: \"" + earlier
                             + "\". Keep your [SCORE] for the last answer and ask a question that tests something no "
-                            + "earlier question did, on the same skill and at the same level, with all its tags. Do "
+                            + "earlier question did, on the current active skill in the assessment sequence, with all its tags. Do "
                             + "not reword the earlier question."));
             if (reply != null && !reply.isBlank()) {
                 ParsedInterviewReply retry = replyParser.parse(reply);
@@ -2177,7 +2207,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         && InterviewContextService.repeatedQuestion(
                                 entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
                                 retry.spokenText()) == null
-                        && contextService.repeatedPriorRoundQuestion(schedule, retry.spokenText()) == null) {
+                        && contextService.repeatedPriorRoundQuestion(schedule, retry.spokenText()) == null
+                        && !returnsToClosedSkill(schedule, retry)
+                        && !repeatsCompetency(schedule, retry)) {
                     Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
                     return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
                             retry.topic() != null ? retry.topic() : original.topic(), false,
@@ -2190,10 +2222,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         } catch (Exception e) {
             log.warn("Could not replace a repeated question in interview {}", schedule.getId(), e);
         }
-        if (contextService.repeatedPriorRoundQuestion(schedule, original.spokenText()) != null) {
-            throw new IllegalStateException("The interviewer repeated an L2 question; retry this turn.");
-        }
-        return original;
+        throw new IllegalStateException("Could not generate a fresh question on the active topic; retry this turn.");
     }
 
     /** Asks once for a question on a different competency; the original stands if the second try repeats too. */
