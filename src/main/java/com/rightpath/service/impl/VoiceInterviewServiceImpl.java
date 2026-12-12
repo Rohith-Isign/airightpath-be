@@ -173,21 +173,10 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @Value("${interview.max-duration-minutes:0}")
     private int maxDurationMinutes;
 
-    /**
-     * The longest the L2 round may run. L2 is the basic-to-intermediate screen and is kept to about an hour and a half;
-     * the deeper L3 round is not capped by this. 0 means no L2 cap.
-     */
-    @Value("${interview.l2.max-duration-minutes:90}")
-    private int l2MaxDurationMinutes;
-
-    /** The time limit that applies to one interview, in minutes: the shorter of the global and the round's own, 0 if none. */
+    /** L2 closes conversationally; global hard limits apply only to other rounds. */
     private int limitMinutesFor(CandidateInterviewSchedule schedule) {
-        int roundLimit = schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
-                ? l2MaxDurationMinutes : 0;
-        if (roundLimit <= 0) {
-            return Math.max(0, maxDurationMinutes);
-        }
-        return maxDurationMinutes > 0 ? Math.min(roundLimit, maxDurationMinutes) : roundLimit;
+        return schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                ? 0 : Math.max(0, maxDurationMinutes);
     }
 
     /**
@@ -738,7 +727,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         }
 
         // Another language was heard in this answer: it is not accepted, and the same question stays open.
-        if (!skipped && askAgainInEnglish(scheduleId)) {
+        if (!skipped && askAgainInEnglish(scheduleId, request.getTranscript())) {
             return;
         }
 
@@ -858,7 +847,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // share of the questions before the interview may end. While any is left, the question limit, the closing
             // question and the early stop all wait, up to the extension ceiling.
             java.util.List<String> uncovered = uncoveredSkills(current, template);
-            boolean coverageOwed = !uncovered.isEmpty()
+            boolean windingDown = conductPolicy.isL2WindingDown(current);
+            boolean closingDue = conductPolicy.isL2ClosingDue(current);
+            boolean coverageOwed = !windingDown && !uncovered.isEmpty()
                     && current.getTotalQuestionsAsked() < template.effectiveMax() + coverageExtraQuestions;
             if (coverageOwed && turnsLeft <= 2) {
                 log.info("Interview {}: question limit near but skills not yet covered ({}); continuing", scheduleId,
@@ -880,6 +871,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 turnPrompt += "\n\n" + CLOSING_ANSWER_DIRECTIVE;
             } else if (closingAsked) {
                 turnPrompt += "\n\n" + FINAL_REPLY_DIRECTIVE;
+            } else if (closingDue) {
+                turnPrompt += "\n\n" + CLOSING_QUESTION_DIRECTIVE;
             } else if (coverageOwed && turnsLeft <= 2) {
                 // The budget note says the questions are nearly spent; without this the interviewer tries to close.
                 turnPrompt += COVERAGE_EXTENSION_SEPARATOR + "QUESTION LIMIT EXTENDED: these JD skills are not yet "
@@ -917,6 +910,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             }
 
             ParsedInterviewReply parsed = replyParser.parse(reply);
+            final boolean modelReportedNotEnglish = parsed.notEnglish();
 
             // A coding question has to come with its examples. The prompt asks for two, but the model leaves them
             // off some problems, and the candidate is then left guessing the input and output they must handle.
@@ -1005,7 +999,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // here, so the spoken notice, the score and the on-screen alert all agree.
             boolean answerNotEnglish = !skipped && !answeringClosing
                     && (lastAnswerMarkedNotEnglish(scheduleId)
-                            || (parsed.notEnglish() && !looksEnglish(request.getTranscript())));
+                            || answerNeedsEnglishReminder(request.getTranscript(),
+                                    modelReportedNotEnglish || parsed.notEnglish()));
             if (answerNotEnglish && !parsed.closing()) {
                 parsed = withEnglishNotice(parsed);
             }
@@ -1026,7 +1021,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // the ceiling is in sight: running out of questions mid-syllabus is
             // a configuration problem, and holding the candidate longer does not
             // fix it.
-            if (parsed.closing() && !ceilingHit && !closingAsked && !moreQuestionsWelcome) {
+            if (parsed.closing() && !windingDown && !ceilingHit && !closingAsked && !moreQuestionsWelcome) {
                 int remaining = template.effectiveMax() - current.getTotalQuestionsAsked();
                 if (!topicCoverage.mayCloseOnCoverage(current, remaining)) {
                     ParsedInterviewReply redirected = askForOutstandingTopic(current);
@@ -1044,7 +1039,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             boolean wantsToClose = (parsed.closing() || isClosingQuestion(parsed.spokenText()))
                     && !ceilingHit && !closingAsked && !moreQuestionsWelcome;
             boolean stoppingEarly = sharedState != null && sharedState.get("early-stop:" + scheduleId).isPresent();
-            if (wantsToClose && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
+            if (wantsToClose && !windingDown && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
                     && current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
                 String gap = levelProgression.completionGap(
                         entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId),
@@ -1357,14 +1352,14 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
      * a candidate whose accent is repeatedly mistaken is not held on one question for good: after that the answer is
      * taken, and the scoring rule for non-English answers applies.
      */
-    private boolean askAgainInEnglish(Long scheduleId) {
+    private boolean askAgainInEnglish(Long scheduleId, String transcript) {
         if (sharedState == null) {
             return false;
         }
         try {
             long foreign = sharedState.get(AudioTranscriptionServiceKeys.foreign(scheduleId))
                     .map(Long::parseLong).orElse(0L);
-            if (foreign == 0 && sharedState.get(
+            if (!com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript) && foreign == 0 && sharedState.get(
                     com.rightpath.service.AudioTranscriptionService.languageMixedKey(scheduleId)).isEmpty()) {
                 return false;
             }
@@ -1379,6 +1374,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             }
             clearLanguageCount(scheduleId);
             log.info("Interview {}: another language heard; answer not accepted (attempt {})", scheduleId, attempt);
+            messagingTemplate.convertAndSend("/topic/interview/" + scheduleId + "/language-warning",
+                    Map.of("source", "transcript"));
             sendResponseComplete(scheduleId, ENGLISH_RETRY, false);
             return true;
         } catch (Exception e) {
@@ -1667,7 +1664,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
      * out in English letters ("nenu project lo work chesanu") has almost none, so it is still caught.
      */
     static boolean looksEnglish(String transcript) {
-        if (transcript == null) {
+        if (transcript == null || com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)) {
             return false;
         }
         String[] words = transcript.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z' ]", " ").trim()
@@ -1677,6 +1674,22 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         }
         long common = java.util.Arrays.stream(words).filter(ENGLISH_WORDS::contains).count();
         return common * 4 >= words.length;
+    }
+
+    /** A mixed-language answer can contain many English words. Confirm it rather than suppressing the alert. */
+    boolean answerNeedsEnglishReminder(String transcript, boolean modelReported) {
+        if (com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)) {
+            return true;
+        }
+        if (!modelReported) {
+            return false;
+        }
+        if (!looksEnglish(transcript)) {
+            return true;
+        }
+        // Avoid flagging an off-topic but English answer, without treating an English word count as proof.
+        return openAiStreamingService.confirmNotEnglish("a non-English language or a mixture of languages",
+                transcript, transcript);
     }
 
     private static final String FINAL_REPLY_DIRECTIVE =
@@ -2141,6 +2154,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         String earlier = InterviewContextService.repeatedQuestion(
                 entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), reply.spokenText(),
                 isFollowUp(reply));
+        if (earlier == null) {
+            earlier = contextService.repeatedPriorRoundQuestion(schedule, reply.spokenText());
+        }
         return earlier == null ? reply : askForUnaskedQuestion(schedule, reply, turnPrompt, earlier);
     }
 
@@ -2150,7 +2166,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         try {
             log.info("Interview {}: question sent back, it repeats an earlier one", schedule.getId());
             String reply = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
-                    turnPrompt + "\n\nYour question repeats one already asked in this interview: \"" + earlier
+                    turnPrompt + "\n\nYour question repeats one already asked in this interview or the prior L2 round: \"" + earlier
                             + "\". Keep your [SCORE] for the last answer and ask a question that tests something no "
                             + "earlier question did, on the same skill and at the same level, with all its tags. Do "
                             + "not reword the earlier question."));
@@ -2160,7 +2176,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         && !InterviewContextService.sameQuestion(original.spokenText(), retry.spokenText())
                         && InterviewContextService.repeatedQuestion(
                                 entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
-                                retry.spokenText()) == null) {
+                                retry.spokenText()) == null
+                        && contextService.repeatedPriorRoundQuestion(schedule, retry.spokenText()) == null) {
                     Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
                     return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
                             retry.topic() != null ? retry.topic() : original.topic(), false,
@@ -2172,6 +2189,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             }
         } catch (Exception e) {
             log.warn("Could not replace a repeated question in interview {}", schedule.getId(), e);
+        }
+        if (contextService.repeatedPriorRoundQuestion(schedule, original.spokenText()) != null) {
+            throw new IllegalStateException("The interviewer repeated an L2 question; retry this turn.");
         }
         return original;
     }
@@ -2407,8 +2427,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @Transactional
     public void enforceInterviewTimeouts() {
         LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
-        int shortest = java.util.stream.IntStream.of(maxDurationMinutes, l2MaxDurationMinutes)
-                .filter(m -> m > 0).min().orElse(0);
+        int shortest = Math.max(0, maxDurationMinutes);
         LocalDateTime cutoff = shortest > 0 ? nowUtc.minusMinutes(shortest) : nowUtc.minusHours(abandonedAfterHours);
         // Fetch at the shortest limit, then apply each round's own limit before completing it.
         List<CandidateInterviewSchedule> staleInterviews = scheduleRepo

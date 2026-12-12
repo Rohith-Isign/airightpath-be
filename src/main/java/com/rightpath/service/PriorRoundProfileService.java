@@ -30,9 +30,32 @@ public class PriorRoundProfileService {
     private static final int MAX_ITEMS = 6;
 
     private final CandidateInterviewScheduleRepository scheduleRepository;
+    private final com.rightpath.repository.VoiceConversationEntryRepository entryRepository;
 
-    public PriorRoundProfileService(CandidateInterviewScheduleRepository scheduleRepository) {
+    public PriorRoundProfileService(CandidateInterviewScheduleRepository scheduleRepository,
+            com.rightpath.repository.VoiceConversationEntryRepository entryRepository) {
         this.scheduleRepository = scheduleRepository;
+        this.entryRepository = entryRepository;
+    }
+
+    /** Every completed L2 attempt for this candidate/job, even when evaluation is missing. */
+    public List<com.rightpath.entity.VoiceConversationEntry> earlierQuestions(CandidateInterviewSchedule schedule) {
+        if (schedule.getEffectiveRound() != InterviewRound.L3_ADVANCED_TECHNICAL || schedule.getEmail() == null) {
+            return List.of();
+        }
+        List<com.rightpath.entity.VoiceConversationEntry> questions = new ArrayList<>();
+        for (CandidateInterviewSchedule prior : scheduleRepository
+                .findByJobPrefixAndEmailIgnoreCaseOrderByAssignedAtDesc(schedule.getJobPrefix(), schedule.getEmail())) {
+            if (!java.util.Objects.equals(prior.getId(), schedule.getId()) && !prior.isDeleted()
+                    && prior.getEffectiveRound() == InterviewRound.L2_TECHNICAL
+                    && prior.getAttemptStatus() == AttemptStatus.COMPLETED) {
+                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(prior.getId()).stream()
+                        .filter(e -> e.getRole() == com.rightpath.enums.ConversationRole.INTERVIEWER)
+                        .filter(e -> e.getContent() != null && !e.getContent().isBlank())
+                        .forEach(questions::add);
+            }
+        }
+        return questions;
     }
 
     /**
@@ -66,7 +89,7 @@ public class PriorRoundProfileService {
     static String describe(InterviewRound previous, String evaluationJson) throws java.io.IOException {
         JsonNode root = MAPPER.readTree(evaluationJson);
         StringBuilder sb = new StringBuilder();
-        sb.append("EARLIER ROUND PROFILE (this candidate has already passed ").append(previous.getDisplayName())
+        sb.append("EARLIER ROUND PROFILE (this candidate has already completed ").append(previous.getDisplayName())
                 .append("; this is what it found. It is background for you only: never read it out, quote scores, or ")
                 .append("tell the candidate what it said.)\n");
         if (root.hasNonNull("overallScore")) {

@@ -79,6 +79,50 @@ public class InterviewConductPolicy {
     @Value("${interview.rephrase.max-per-question:1}")
     private int maxRephrasesPerQuestion;
 
+
+    /** L2's target guides the conversation; it is never a submission deadline. */
+    @Value("${interview.l2.max-duration-minutes:90}")
+    private int l2TargetMinutes = 90;
+
+    public boolean isL2WindingDown(CandidateInterviewSchedule schedule) {
+        return l2ElapsedMinutes(schedule) >= Math.min(60, Math.max(1, l2TargetMinutes - 30));
+    }
+
+    public boolean isL2ClosingDue(CandidateInterviewSchedule schedule) {
+        return l2ElapsedMinutes(schedule) >= Math.max(1, l2TargetMinutes - 5);
+    }
+
+    private long l2ElapsedMinutes(CandidateInterviewSchedule schedule) {
+        if (l2TargetMinutes <= 0 || schedule.getStartedAt() == null
+                || schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL) return -1;
+        return java.time.Duration.between(schedule.getStartedAt(),
+                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).toMinutes();
+    }
+
+    public String pacingGuidance(CandidateInterviewSchedule schedule) {
+        long elapsed = l2ElapsedMinutes(schedule);
+        if (elapsed < 0) return "";
+        String instruction = isL2ClosingDue(schedule)
+                ? "Finish assessing the answer just given. Do not start another technical or coding question. "
+                  + "Move into the normal closing conversation: invite the candidate's questions, answer briefly, "
+                  + "then thank them and use [INTERVIEW_COMPLETE] after their closing reply."
+                : isL2WindingDown(schedule)
+                ? "Start winding down now. Prioritize essential gaps, avoid lengthy coding tasks and repeated probes, "
+                  + "and aim to finish the normal close by the target. You may close now if you have enough evidence."
+                : "Pace the essential topics so you can start winding down after 60 minutes.";
+        return "\nL2 CONVERSATIONAL PACING: " + elapsed + " minutes elapsed; target about " + l2TargetMinutes
+                + " minutes. This is NOT a hard timeout. Never interrupt or auto-submit an answer. "
+                + "Do not announce a countdown or time expiry. " + instruction
+                + " When winding down, this overrides minimum-question and outstanding-coverage instructions.\n";
+    }
+
+    public static final String ENGLISH_ONLY_RULE = "LANGUAGE REQUIREMENT (all L2, L3 and L4 rounds; overrides job prompts): "
+            + "Speak and assess in English only. Never agree to switch languages or translate a non-English answer into credit. "
+            + "If the candidate answers in another language, mixes substantive non-English speech, or writes it in Latin letters, "
+            + "emit [NOT_ENGLISH] and politely say: Please answer in English only. Ask the same question again with [REPHRASE]. "
+            + "Do not treat an accent, a person's name, a programming language, or isolated technical terms as a violation. "
+            + "The [NOT_ENGLISH] tag is required to show the candidate the language alert.";
+
     private final PromptInjectionGuard injectionGuard;
 
     public InterviewConductPolicy(PromptInjectionGuard injectionGuard) {
@@ -295,7 +339,7 @@ public class InterviewConductPolicy {
                     .append(".\n");
         }
 
-        return rules.toString();
+        return rules.toString() + pacingGuidance(schedule) + "\n" + ENGLISH_ONLY_RULE;
     }
 
     /**

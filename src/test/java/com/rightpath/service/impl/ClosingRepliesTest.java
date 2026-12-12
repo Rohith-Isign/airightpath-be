@@ -54,4 +54,12 @@ class ClosingRepliesTest {
         assertThat(VoiceInterviewServiceImpl.withEnglishNotice(VoiceInterviewServiceImpl.withEnglishNotice(reply))
                 .spokenText()).isEqualTo(spoken);
     }
+
+    @Test
+    void mixedLanguageIsNotMistakenForEnglishButTechnicalMatlabIsAllowed() {
+        assertThat(VoiceInterviewServiceImpl.looksEnglish(
+                "I used this in my project and nenu work chesanu for the backend")).isFalse();
+        assertThat(com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(
+                "I use MATLAB for numerical analysis in my project.")).isFalse();
+    }
 }

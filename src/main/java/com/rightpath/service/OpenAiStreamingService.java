@@ -513,7 +513,9 @@ public class OpenAiStreamingService {
                 + "language's script: English words, in English word order, spelled in " + language + " letters. "
                 + "Was the speaker really speaking " + language + " (its own grammar and words, perhaps with a few "
                 + "English technical terms), or speaking English (perhaps accented, perhaps with a word or two of "
-                + language + ")? Reply with JSON only: {\"spoken\": \"english\"} or {\"spoken\": \"other\"}.";
+                + language + ")? Substantive non-English phrases mixed into an otherwise English answer count as other. "
+                + "An accent, a name, or isolated technical terms do not count as another language. "
+                + "Reply with JSON only: {\"spoken\": \"english\"} or {\"spoken\": \"other\"}.";
         try {
             String reply = chatCompletion(List.of(
                     Map.of("role", "system", "content", "You identify the language a person was speaking. JSON only."),

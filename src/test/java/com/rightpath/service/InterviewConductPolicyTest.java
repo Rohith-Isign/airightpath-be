@@ -249,4 +249,33 @@ class InterviewConductPolicyTest {
 
         assertTrue(rules.contains("questioned only on certain topics"), rules);
     }
+
+    @Test
+    void l2PacesFromAnHourAndClosesNaturallyNearNinetyMinutes() {
+        CandidateInterviewSchedule schedule = after(5);
+        schedule.setRound(com.rightpath.enums.InterviewRound.L2_TECHNICAL);
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(59));
+        assertFalse(policy.isL2WindingDown(schedule));
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(61));
+        assertTrue(policy.isL2WindingDown(schedule));
+        assertFalse(policy.isL2ClosingDue(schedule));
+        assertTrue(policy.asSystemMessage(schedule, TEMPLATE).contains("Start winding down now"));
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(86));
+        assertTrue(policy.isL2ClosingDue(schedule));
+        assertTrue(policy.asSystemMessage(schedule, TEMPLATE).contains("normal closing conversation"));
+        assertTrue(policy.asSystemMessage(schedule, TEMPLATE).contains("NOT a hard timeout"));
+        schedule.setRound(com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL);
+        assertFalse(policy.isL2ClosingDue(schedule));
+    }
+
+    @Test
+    void allRoundsKeepMandatoryEnglishAlertsRegardlessOfJobPrompts() {
+        for (var round : com.rightpath.enums.InterviewRound.values()) {
+            CandidateInterviewSchedule schedule = after(3);
+            schedule.setRound(round);
+            String rules = policy.asSystemMessage(schedule, TEMPLATE);
+            assertTrue(rules.contains(InterviewConductPolicy.ENGLISH_ONLY_RULE));
+            assertTrue(rules.contains("[NOT_ENGLISH]"));
+        }
+    }
 }

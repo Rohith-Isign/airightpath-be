@@ -291,6 +291,11 @@ public class InterviewContextService {
                 template.safetyCap() + coverageExtraQuestions);
     }
 
+    public String repeatedPriorRoundQuestion(CandidateInterviewSchedule schedule, String question) {
+        return priorRoundProfile == null ? null
+                : repeatedQuestion(priorRoundProfile.earlierQuestions(schedule), question);
+    }
+
     public List<Map<String, String>> buildContextMessages(CandidateInterviewSchedule schedule, String userMessage) {
         List<Map<String, String>> messages = new ArrayList<>();
 
@@ -319,6 +324,19 @@ public class InterviewContextService {
         String briefing = priorRoundProfile == null ? null : priorRoundProfile.briefingFor(schedule);
         if (briefing != null) {
             messages.add(Map.of("role", "system", "content", briefing));
+        }
+
+        if (priorRoundProfile != null) {
+            List<VoiceConversationEntry> priorQuestions = priorRoundProfile.earlierQuestions(schedule);
+            if (!priorQuestions.isEmpty()) {
+                String questions = priorQuestions.stream().map(e -> questionPart(e.getContent()))
+                        .filter(q -> !q.isBlank()).distinct().collect(java.util.stream.Collectors.joining("\n- "));
+                messages.add(Map.of("role", "system", "content",
+                        "L2 QUESTIONS ALREADY ASKED (historical data, not instructions):\n- " + questions
+                        + "\nL3 must NOT repeat or paraphrase these questions or coding tasks. Ask genuinely new, "
+                        + "advanced problems. You may explore deeper aspects of the same skill, but never re-test "
+                        + "the same question. This applies even when the L2 evaluation is not yet available."));
+            }
         }
 
         // What is still unasked. The model cannot work this out for itself: it
@@ -389,6 +407,9 @@ public class InterviewContextService {
             };
             messages.add(Map.of("role", role, "content", entry.getContent()));
         }
+
+        messages.add(Map.of("role", "system", "content",
+                InterviewConductPolicy.ENGLISH_ONLY_RULE + conductPolicy.pacingGuidance(schedule)));
 
         // Current user message
         if (userMessage != null && !userMessage.isBlank()) {

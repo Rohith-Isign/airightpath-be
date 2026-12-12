@@ -72,7 +72,9 @@ class SilenceIsNotALanguageTest {
     @Test
     void evenOneWordOfAnotherLanguageIsNoticed() {
         assertTrue(AudioTranscriptionService.containsOtherLanguage("A for loop is used అంటే to repeat code"));
-        assertTrue(AudioTranscriptionService.containsOtherLanguage("I used it, matlab, to repeat code"));
+        // "matlab" also names a programming environment; text alone cannot classify it as Hindi.
+        assertFalse(AudioTranscriptionService.containsOtherLanguage("I used it, matlab, to repeat code"));
+        assertTrue(AudioTranscriptionService.containsOtherLanguage("I used it, kyunki, to repeat code"));
         assertFalse(AudioTranscriptionService.containsOtherLanguage("A for loop is used to repeat code, Sai."));
         assertFalse(AudioTranscriptionService.containsOtherLanguage(""));
     }

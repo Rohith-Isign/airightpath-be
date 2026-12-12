@@ -1,5 +1,7 @@
 package com.rightpath.service.impl;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -131,9 +133,8 @@ class VoiceInterviewReliabilityTest {
     }
 
     @Test
-    void timeoutSweepRespectsRoundLimitsAndCleansUpUnanchoredSessions() {
+    void timeoutSweepDoesNotHardStopL2AndCleansUpUnanchoredSessions() {
         ReflectionTestUtils.setField(service, "maxDurationMinutes", 0);
-        ReflectionTestUtils.setField(service, "l2MaxDurationMinutes", 90);
         ReflectionTestUtils.setField(service, "abandonedAfterHours", 12);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         CandidateInterviewSchedule overdueL2 = schedule(101L, AttemptStatus.IN_PROGRESS);
@@ -154,11 +155,11 @@ class VoiceInterviewReliabilityTest {
 
         service.enforceInterviewTimeouts();
 
-        verify(scheduleRepo).markCompletedIfInProgress(eq(101L), any(), eq(CompletionReason.TIMEOUT));
+        verify(scheduleRepo, never()).markCompletedIfInProgress(eq(101L), any(), any());
         verify(scheduleRepo).markCompletedIfInProgress(eq(103L), any(), eq(CompletionReason.TIMEOUT));
         verify(scheduleRepo, never()).markCompletedIfInProgress(eq(102L), any(), any());
         verify(scheduleRepo, never()).markCompletedIfInProgress(eq(104L), any(), any());
-        verify(evalService).triggerEvaluationAsync(101L);
+        verify(evalService, never()).triggerEvaluationAsync(101L);
         verify(evalService).triggerEvaluationAsync(103L);
     }
 
@@ -187,6 +188,7 @@ class VoiceInterviewReliabilityTest {
     void resumeReturnsTimeExpiredWhenDurationExceeded() {
         ReflectionTestUtils.setField(service, "maxDurationMinutes", 30);
         CandidateInterviewSchedule overdue = schedule(11L, AttemptStatus.IN_PROGRESS);
+        overdue.setRound(InterviewRound.L3_ADVANCED_TECHNICAL);
         overdue.setStartedAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(45));
         when(scheduleRepo.findById(11L)).thenReturn(Optional.of(overdue));
         when(entryRepo.findByInterviewScheduleIdOrderByTimestampAsc(11L)).thenReturn(List.of());
@@ -196,6 +198,14 @@ class VoiceInterviewReliabilityTest {
         assertFalse(response.isHasActiveSession());
         assertEquals("TIME_EXPIRED", response.getReason());
         verify(evalService).triggerEvaluationAsync(11L);
+    }
+
+    @Test
+    void l2HasNoExpiryEvenWhenGlobalHardLimitIsConfigured() {
+        ReflectionTestUtils.setField(service, "maxDurationMinutes", 90);
+        CandidateInterviewSchedule running = schedule(12L, AttemptStatus.IN_PROGRESS);
+        running.setStartedAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(100));
+        assertNull(ReflectionTestUtils.invokeMethod(service, "expiryOf", running));
     }
 
     @Test
@@ -313,5 +323,49 @@ class VoiceInterviewReliabilityTest {
 
         verify(coordinator).complete(52L, "screen", "interview-52/scr.webm", "u-has-parts");
         verify(uploadRepo, never()).markAborted(3L);
+    }
+
+    @Test
+    void nonEnglishTranscriptEmitsUiWarningAndRetriesInEveryRound() {
+        long id = 200;
+        for (InterviewRound round : InterviewRound.values()) {
+            CandidateInterviewSchedule current = schedule(id, AttemptStatus.IN_PROGRESS);
+            current.setRound(round);
+            when(scheduleRepo.findById(id)).thenReturn(Optional.of(current));
+            Boolean retry = ReflectionTestUtils.invokeMethod(service, "askAgainInEnglish", id,
+                    "I used this in my project and nenu work chesanu");
+            assertTrue(Boolean.TRUE.equals(retry));
+            verify(messagingTemplate).convertAndSend("/topic/interview/" + id + "/language-warning",
+                    Map.of("source", "transcript"));
+            verify(entryRepo, never()).save(any());
+            id++;
+        }
+    }
+
+    @Test
+    void l3DoesNotFallBackToAnL2QuestionWhenRegenerationFails() {
+        var context = (InterviewContextService) ReflectionTestUtils.getField(service, "contextService");
+        CandidateInterviewSchedule current = schedule(300L, AttemptStatus.IN_PROGRESS);
+        current.setRound(InterviewRound.L3_ADVANCED_TECHNICAL);
+        String question = "Explain how a database index speeds up a query?";
+        when(entryRepo.findByInterviewScheduleIdOrderByTimestampAsc(300L)).thenReturn(List.of());
+        when(context.repeatedPriorRoundQuestion(current, question)).thenReturn(question);
+        var reply = new com.rightpath.dto.voice.ParsedInterviewReply(question, 6,
+                com.rightpath.enums.TurnKind.NEW_QUESTION, null, false);
+        assertThrows(IllegalStateException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "withoutRepeat", current, reply, "next turn"));
+    }
+
+    @Test
+    void mixedLanguageModelFlagsAreConfirmedInsteadOfDiscardedByEnglishWordCount() {
+        var ai = (OpenAiStreamingService) ReflectionTestUtils.getField(service, "openAiStreamingService");
+        String mixed = "I used this in my project porque necesitaba mejorar el rendimiento and it worked well.";
+        assertTrue(VoiceInterviewServiceImpl.looksEnglish(mixed));
+        when(ai.confirmNotEnglish(any(), eq(mixed), eq(mixed))).thenReturn(true);
+        assertTrue(service.answerNeedsEnglishReminder(mixed, true));
+        String english = "I used this in my project and it worked well for the team.";
+        when(ai.confirmNotEnglish(any(), eq(english), eq(english))).thenReturn(false);
+        assertFalse(service.answerNeedsEnglishReminder(english, true));
+        assertFalse(service.answerNeedsEnglishReminder(english, false));
     }
 }

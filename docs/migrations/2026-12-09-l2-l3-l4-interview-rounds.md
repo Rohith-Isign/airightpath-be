@@ -5,7 +5,7 @@ Date: 2026-12-09
 ## Context
 
 The old L3 (behavioural / HR) round is now **L4 Managerial**. A new **L3 Advanced Technical** round sits between L2 and
-L4. L2 is kept to the basic-to-intermediate screen (capped at `interview.l2.max-duration-minutes`, default 90, and
+L4. L2 is kept to the basic-to-intermediate screen (paced toward `interview.l2.max-duration-minutes`, default 90 minutes, with no hard time cutoff, and
 `interview.l2.top-level`, default `INTERMEDIATE`). L3 greets the candidate as a continuation of L2, is briefed with the
 L2 evaluation, asks advanced and coding questions from the job description, and ends in a suitable / not suitable
 verdict.

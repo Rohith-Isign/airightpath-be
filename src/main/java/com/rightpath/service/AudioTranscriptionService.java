@@ -220,10 +220,10 @@ public class AudioTranscriptionService {
 
     /** Telugu and Hindi words in English letters that are not also English words. */
     private static final java.util.regex.Pattern ROMANISED = java.util.regex.Pattern.compile(
-            "(?i)\\b(nenu|meeru|chesanu|chestanu|cheppandi|enduku|ippudu|nahin?|matlab|kyunki|mujhe)\\b");
+            "(?i)\\b(nenu|meeru|chesanu|chestanu|cheppandi|enduku|ippudu|nahin?|kyunki|mujhe)\\b");
 
     /** Whether a verbatim transcript holds even one word of another language. */
-    static boolean containsOtherLanguage(String verbatim) {
+    public static boolean containsOtherLanguage(String verbatim) {
         if (verbatim == null || verbatim.isBlank()) {
             return false;
         }

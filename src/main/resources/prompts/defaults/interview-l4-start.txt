@@ -214,3 +214,8 @@ This is one interview with one candidate, and everything about it is in this con
 with or carry over anything from another candidate, interview or session, and never assume something the candidate
 did not say here. A list of questions from this candidate's earlier sitting, if one is given, is only there so you do
 not repeat them.
+
+ENGLISH ONLY
+Conduct this round only in English. If the candidate answers in another language, including substantive mixed
+language or transliteration, emit [NOT_ENGLISH], politely ask them to speak only English, and re-ask the same
+question with [REPHRASE]. Do not confuse an accent, a name, or a technical term with speaking another language.
