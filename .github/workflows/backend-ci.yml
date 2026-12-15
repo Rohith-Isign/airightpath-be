@@ -1,0 +1,46 @@
+
+name: RightPath Backend Staging CI
+
+on:
+  push:
+    branches:
+      - staging
+  pull_request:
+    branches:
+      - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-staging-ci
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Spring Boot Build and Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+
+      - name: Make Maven Wrapper Executable
+        run: chmod +x mvnw
+
+      - name: Build and Run Tests
+        run: ./mvnw -B clean verify
+
+      - name: Upload Backend JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: rightpath-backend-staging
+          path: target/*.jar
+          if-no-files-found: error
