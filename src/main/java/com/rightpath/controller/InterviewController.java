@@ -457,6 +457,8 @@ public class InterviewController {
 			return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT)
 					.body(Map.of("message", com.rightpath.service.ExamSessionLock.OPEN_ELSEWHERE));
 		}
+		// The page is open and talking to us: the reconnect window counts from here.
+		scheduleRepo.touchHeartbeat(id, java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
 		return ResponseEntity.ok().build();
 	}
 

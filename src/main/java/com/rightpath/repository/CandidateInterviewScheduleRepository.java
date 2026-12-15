@@ -51,6 +51,20 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 	/** Find IN_PROGRESS schedules missing startedAt so abandoned unanchored rows can be timed out safely. */
 	List<CandidateInterviewSchedule> findByAttemptStatusAndStartedAtIsNull(AttemptStatus attemptStatus);
 
+	/** Interviews in this state whose page last checked in before the cutoff: the candidate has gone quiet. */
+	List<CandidateInterviewSchedule> findByAttemptStatusAndLastHeartbeatAtBefore(AttemptStatus attemptStatus,
+			LocalDateTime cutoff);
+
+	/**
+	 * Records that the interview page is still open. A single-column UPDATE, so it cannot overwrite anything else
+	 * written to the row in between (the same reason the recording-part appends are done this way).
+	 */
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Transactional
+	@Query("UPDATE CandidateInterviewSchedule c SET c.lastHeartbeatAt = :now "
+			+ "WHERE c.id = :id AND c.attemptStatus = com.rightpath.enums.AttemptStatus.IN_PROGRESS")
+	int touchHeartbeat(@Param("id") Long id, @Param("now") LocalDateTime now);
+
 	/**
 	 * Atomically closes an active IN_PROGRESS interview exactly once.
 	 * Prevents duplicate completion and duplicate evaluation triggers when multiple requests/sweeps race.

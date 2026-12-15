@@ -165,6 +165,14 @@ public class CandidateInterviewSchedule {
 	@Column(length = 36)
 	private String activeSessionId;
 
+	/**
+	 * The last time the candidate's open interview page checked in (UTC), renewed every 15 seconds while it is
+	 * open. How long ago it was is how long the candidate has been disconnected: past the reconnect window the
+	 * interview is submitted as it stands. Null until the first check-in, and on interviews that began before this
+	 * existed, which are left to the long abandoned-interview sweep.
+	 */
+	private LocalDateTime lastHeartbeatAt;
+
 	@Builder.Default
 	private int warningCount = 0;
 
