@@ -24,7 +24,9 @@ import com.rightpath.dto.learning.LearningDtos.ChatMessageView;
 import com.rightpath.dto.learning.LearningDtos.NoteView;
 import com.rightpath.dto.learning.LearningDtos.PracticeQuestionView;
 import com.rightpath.dto.learning.LearningDtos.PracticeResult;
+import com.rightpath.dto.learning.PracticeDtos.LessonView;
 import com.rightpath.entity.learning.LearningChatMessage;
+import com.rightpath.service.learning.practice.PracticeService;
 import com.rightpath.entity.learning.LearningNote;
 import com.rightpath.entity.learning.LearningPracticeQuestion;
 import com.rightpath.entity.learning.LearningTopic;
@@ -85,12 +87,13 @@ public class LearnTutorService {
     private final SkillGapAnalyzer analyzer;
     private final LearningAi ai;
     private final LearningChatStreamer streamer;
+    private final PracticeService practice;
     private final TransactionTemplate tx;
 
     public LearnTutorService(LearningPlanService planService, LearningEntitlementService entitlements,
             LearningChatMessageRepository chatRepository, LearningNoteRepository noteRepository,
             LearningPracticeQuestionRepository practiceRepository, LearningTopicRepository topicRepository,
-            SkillGapAnalyzer analyzer, LearningAi ai, LearningChatStreamer streamer, TransactionTemplate tx) {
+            SkillGapAnalyzer analyzer, LearningAi ai, LearningChatStreamer streamer, PracticeService practice, TransactionTemplate tx) {
         this.planService = planService;
         this.entitlements = entitlements;
         this.chatRepository = chatRepository;
@@ -100,6 +103,7 @@ public class LearnTutorService {
         this.analyzer = analyzer;
         this.ai = ai;
         this.streamer = streamer;
+        this.practice = practice;
         this.tx = tx;
     }
 
@@ -160,6 +164,72 @@ public class LearnTutorService {
         String reply = onToken == null ? ai.askText(prompt, CHAT_TIMEOUT_SECONDS)
                 : streamer.stream(prompt, CHAT_TIMEOUT_SECONDS, onToken);
         return saveExchange(topicId, null, email, text, reply);
+    }
+
+    // ── Chapter tutor (Job-ready skills tutorial) ────────────────────────
+
+    /** Stored with this topic key; the chapter ("subject/topic") goes in the job-prefix column. */
+    static final String CHAPTER_KEY = "CHAPTER";
+
+    private static String chapterRef(String subjectKey, String topicKey) {
+        return subjectKey + "/" + topicKey;
+    }
+
+    /** The conversation about one tutorial chapter. Needs LEARN. */
+    @Transactional(readOnly = true)
+    public List<ChatMessageView> chapterHistory(String email, String subjectKey, String topicKey) {
+        entitlements.require(email, LearningTier.LEARN);
+        return chatRepository.findByTopicKeyAndJobPrefixAndCandidateEmailIgnoreCaseOrderByCreatedAtAscIdAsc(
+                CHAPTER_KEY, chapterRef(subjectKey, topicKey), email).stream().map(LearnTutorService::toView).toList();
+    }
+
+    /**
+     * Answers a question about one tutorial chapter, grounded in the chapter itself (its
+     * sections, key points and common mistakes), streamed to {@code onToken} when given.
+     * Works for every candidate on Learn, freshers without interview results included.
+     */
+    public ChatMessageView sendChapter(String email, String subjectKey, String topicKey, String message,
+            Consumer<String> onToken) {
+        String text = message.trim();
+        LessonView lesson = practice.lesson(email, subjectKey, topicKey); // checks LEARN and the chapter exists
+        String ref = chapterRef(subjectKey, topicKey);
+        List<LearningChatMessage> history = tx.execute(s -> {
+            checkDailyAllowance(email);
+            List<LearningChatMessage> all = chatRepository
+                    .findByTopicKeyAndJobPrefixAndCandidateEmailIgnoreCaseOrderByCreatedAtAscIdAsc(CHAPTER_KEY, ref,
+                            email);
+            return all.subList(Math.max(0, all.size() - CHAT_CONTEXT_TURNS), all.size());
+        });
+        StringBuilder outline = new StringBuilder();
+        if (lesson.sections() != null) {
+            lesson.sections().forEach(sec -> outline.append("- ").append(sec.heading()).append('\n'));
+        }
+        String prompt = """
+                You are a friendly AI tutor beside a W3Schools-style tutorial for freshers preparing for IT jobs.
+                Subject: %s. Chapter: "%s" (level %s).
+                What the chapter covers:
+                %s
+                Key points: %s
+                Common mistakes: %s
+
+                Answer the candidate's latest message about this chapter, in simple English a fresher understands.
+                Explain step by step, give one short example (code in markdown fences for code, in %s when it is a
+                coding subject), and when useful end with one quick check question. If they ask for an interview
+                answer, give a crisp one they could say aloud. If the question is unrelated to learning this subject,
+                say briefly that you help with this tutorial. If you are not sure, say so. Keep it under 220 words.
+
+                Conversation so far:
+                %s
+                Latest message:
+                %s
+                """.formatted(lesson.subjectTitle(), lesson.title(), lesson.level(), outline,
+                lesson.keyPoints() == null ? "-" : String.join("; ", lesson.keyPoints()),
+                lesson.commonMistakes() == null ? "-" : String.join("; ", lesson.commonMistakes()),
+                lesson.language() == null ? "the subject's language" : lesson.language(), transcript(history),
+                LearningAi.candidateInput(text));
+        String reply = onToken == null ? ai.askText(prompt, CHAT_TIMEOUT_SECONDS)
+                : streamer.stream(prompt, CHAT_TIMEOUT_SECONDS, onToken);
+        return saveExchange(CHAPTER_KEY, ref, email, text, reply);
     }
 
     // ── Learning assistant (the chatbot in the corner) ────────────────────

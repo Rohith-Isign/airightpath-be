@@ -195,6 +195,33 @@ public class LearningController {
         }
     }
 
+    /** The tutor beside a Job-ready skills chapter: its conversation so far. */
+    @GetMapping("/chapter-chat/{subjectKey}/{topicKey}")
+    public List<ChatMessageView> chapterChat(@PathVariable String subjectKey, @PathVariable String topicKey,
+            Authentication auth) {
+        return tutor.chapterHistory(auth.getName(), subjectKey, topicKey);
+    }
+
+    /** Asks the chapter tutor; the reply is streamed as it is written. */
+    @PostMapping("/chapter-chat/{subjectKey}/{topicKey}/stream")
+    public void chapterChatStream(@PathVariable String subjectKey, @PathVariable String topicKey,
+            @Valid @RequestBody ChapterChatRequest request, Authentication auth, HttpServletResponse response) {
+        ChatStreamWriter out = new ChatStreamWriter(response, mapper);
+        try {
+            out.done(tutor.sendChapter(auth.getName(), subjectKey, topicKey, request.message(), out::token));
+        } catch (RuntimeException e) {
+            if (!out.started()) {
+                throw e;
+            }
+            out.error(null);
+        }
+    }
+
+    /** A question for the chapter tutor. */
+    public record ChapterChatRequest(@jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 2000) String message) {
+    }
+
     @GetMapping("/notes")
     public List<NoteView> notes(Authentication auth) {
         return tutor.allNotes(auth.getName());
