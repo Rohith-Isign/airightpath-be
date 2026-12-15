@@ -1,4 +1,4 @@
-// ci-cd pipeline 
+
 name: RightPath Backend Staging CI
 
 on:
