@@ -608,6 +608,35 @@ public class InterviewLevelProgression {
     @Value("${interview.level.reserved-questions:6}")
     private int reservedQuestions = 6;
 
+    @Value("${interview.l2.max-duration-minutes:90}")
+    private int targetMinutes = 90;
+
+    /** Rotate after the skill's share of wall time, after an answer; never interrupt the candidate. */
+    boolean timeShareSpent(List<VoiceConversationEntry> entries, List<String> required, String skill) {
+        if (targetMinutes <= 0 || required == null || required.isEmpty() || entries.isEmpty()) return false;
+        java.time.LocalDateTime sessionStart = null, skillStart = null, lastAnswer = null;
+        java.util.Set<String> started = new java.util.HashSet<>();
+        int waitingAtStart = required.size();
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getTimestamp() == null) continue;
+            if (sessionStart == null) sessionStart = entry.getTimestamp();
+            if (entry.getRole() == ConversationRole.INTERVIEWER && entry.getLevel() != null) {
+                String named = canonical(entry.getSkill(), required);
+                if (skill.equals(named) && skillStart == null) {
+                    skillStart = entry.getTimestamp();
+                    waitingAtStart = Math.max(1, required.size() - started.size());
+                }
+                if (named != null) started.add(named);
+            }
+            if (entry.getRole() == ConversationRole.CANDIDATE) lastAnswer = entry.getTimestamp();
+        }
+        if (skillStart == null || lastAnswer == null || !lastAnswer.isAfter(skillStart)) return false;
+        long alreadySpent = Math.max(0, java.time.Duration.between(sessionStart, skillStart).toSeconds());
+        long remaining = Math.max(60, (targetMinutes - 5L) * 60 - alreadySpent);
+        long share = Math.max(60, remaining / waitingAtStart);
+        return java.time.Duration.between(skillStart, lastAnswer).toSeconds() >= share;
+    }
+
     /** New questions (coding tasks included, follow-ups not) asked on a skill. */
     static int questionsOn(List<VoiceConversationEntry> entries, List<String> required, String skill) {
         int count = 0;
@@ -629,10 +658,12 @@ public class InterviewLevelProgression {
      *
      * <p>The share is what is left of the limit, after the reserve and the questions the earlier skills used, split
      * evenly between this skill and those not yet started; so a skill that stopped early hands its unused questions on.
-     * Never less than one level's worth. No limit (0, or settings paused) means no share.</p>
+     * Never less than one level's worth. No question limit disables only the question share; the time share
+     * still rotates a slow interview through the remaining skills.</p>
      */
     boolean shareSpent(List<VoiceConversationEntry> entries, List<String> required, Map<String, SkillState> states,
             String skill, int maxQuestions) {
+        if (timeShareSpent(entries, required, skill)) return true;
         if (maxQuestions <= 0 || required == null || required.isEmpty()) {
             return false;
         }

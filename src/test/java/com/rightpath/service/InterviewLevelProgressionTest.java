@@ -157,4 +157,33 @@ class InterviewLevelProgressionTest {
         assertThat(skills.get("SQL").isStopped()).isTrue();
         assertThat(skills).doesNotContainKey("Technical Skills");
     }
+    @Test
+    void slowAnswersSpendTheSkillTimeShareEvenWithNoQuestionLimit() {
+        var start = java.time.LocalDateTime.of(2026, 1, 1, 10, 0);
+        List<String> required = List.of("Docker", "SQL", "React", "Java");
+        entries.add(VoiceConversationEntry.builder().role(ConversationRole.INTERVIEWER)
+                .content("Explain containers").skill("Docker").level("BASIC").timestamp(start).build());
+        entries.add(VoiceConversationEntry.builder().role(ConversationRole.CANDIDATE)
+                .content("answer").answerScore(7).timestamp(start.plusMinutes(22)).build());
+        assertThat(progression.shareSpent(entries, required, Map.of(), "Docker", 0)).isTrue();
+        assertThat(progression.shareSpent(entries, required, Map.of(), "SQL", 0)).isFalse();
+        assertThat(progression.expectedNext(entries, required, 0).coding()).isTrue();
+        // With the required practical task answered, time spent rotates to the next skill.
+        entries.get(0).setContent("[CODING] Write a Dockerfile for this service");
+        assertThat(progression.expectedNext(entries, required, 0).skill()).isEqualTo("SQL");
+    }
+
+    @Test
+    void fastAnswersKeepTheirDepthBudgetAndMissingTimestampsDoNotSpendTime() {
+        var start = java.time.LocalDateTime.of(2026, 1, 1, 10, 0);
+        List<String> required = List.of("Docker", "SQL");
+        entries.add(VoiceConversationEntry.builder().role(ConversationRole.INTERVIEWER)
+                .skill("Docker").level("BASIC").timestamp(start).build());
+        entries.add(VoiceConversationEntry.builder().role(ConversationRole.CANDIDATE)
+                .content("answer").answerScore(7).timestamp(start.plusMinutes(2)).build());
+        assertThat(progression.shareSpent(entries, required, Map.of(), "Docker", 0)).isFalse();
+        entries.get(0).setTimestamp(null);
+        assertThat(progression.timeShareSpent(entries, required, "Docker")).isFalse();
+    }
+
 }

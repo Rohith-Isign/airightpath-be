@@ -269,6 +269,27 @@ class InterviewConductPolicyTest {
     }
 
     @Test
+    void l3RecordsSkillEvidenceWithoutRestartingTheBasicLadder() {
+        CandidateInterviewSchedule schedule = after(3);
+        schedule.setRound(com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL);
+        String rules = policy.asSystemMessage(schedule, TEMPLATE);
+        assertTrue(rules.contains("[SKILL:name]"));
+        assertTrue(rules.contains("[LEVEL:ADVANCED]"));
+        assertTrue(rules.contains("L3 starts at ADVANCED"));
+        assertFalse(rules.contains("Take each skill up from BASIC"));
+    }
+
+    @Test
+    void slowL2InterviewKeepsCoverageAfterNinetyMinutes() {
+        CandidateInterviewSchedule schedule = after(10);
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(95));
+        String rules = policy.pacingGuidance(schedule);
+        assertTrue(rules.contains("continue the assessment sequence"));
+        assertTrue(rules.contains("never overrides outstanding skill coverage"));
+        assertFalse(rules.contains("Do not start another technical"));
+    }
+
+    @Test
     void allRoundsKeepMandatoryEnglishAlertsRegardlessOfJobPrompts() {
         for (var round : com.rightpath.enums.InterviewRound.values()) {
             CandidateInterviewSchedule schedule = after(3);

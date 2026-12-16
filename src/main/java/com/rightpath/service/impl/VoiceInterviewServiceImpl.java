@@ -847,9 +847,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // share of the questions before the interview may end. While any is left, the question limit, the closing
             // question and the early stop all wait, up to the extension ceiling.
             java.util.List<String> uncovered = uncoveredSkills(current, template);
-            boolean windingDown = conductPolicy.isL2WindingDown(current);
             boolean closingDue = conductPolicy.isL2ClosingDue(current);
-            boolean coverageOwed = !windingDown && !uncovered.isEmpty()
+            boolean coverageOwed = !uncovered.isEmpty()
                     && current.getTotalQuestionsAsked() < template.effectiveMax() + coverageExtraQuestions;
             if (coverageOwed && turnsLeft <= 2) {
                 log.info("Interview {}: question limit near but skills not yet covered ({}); continuing", scheduleId,
@@ -871,7 +870,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 turnPrompt += "\n\n" + CLOSING_ANSWER_DIRECTIVE;
             } else if (closingAsked) {
                 turnPrompt += "\n\n" + FINAL_REPLY_DIRECTIVE;
-            } else if (closingDue) {
+            } else if (closingDue && !coverageOwed) {
                 turnPrompt += "\n\n" + CLOSING_QUESTION_DIRECTIVE;
             } else if (coverageOwed && turnsLeft <= 2) {
                 // The budget note says the questions are nearly spent; without this the interviewer tries to close.
@@ -1028,7 +1027,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // the ceiling is in sight: running out of questions mid-syllabus is
             // a configuration problem, and holding the candidate longer does not
             // fix it.
-            if (parsed.closing() && !windingDown && !ceilingHit && !closingAsked && !moreQuestionsWelcome) {
+            if (parsed.closing() && !ceilingHit && !closingAsked && !moreQuestionsWelcome) {
                 int remaining = template.effectiveMax() - current.getTotalQuestionsAsked();
                 if (!topicCoverage.mayCloseOnCoverage(current, remaining)) {
                     ParsedInterviewReply redirected = askForOutstandingTopic(current);
@@ -1046,7 +1045,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             boolean wantsToClose = (parsed.closing() || isClosingQuestion(parsed.spokenText()))
                     && !ceilingHit && !closingAsked && !moreQuestionsWelcome;
             boolean stoppingEarly = sharedState != null && sharedState.get("early-stop:" + scheduleId).isPresent();
-            if (wantsToClose && !windingDown && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
+            if (wantsToClose && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
                     && current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
                 String gap = levelProgression.completionGap(
                         entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId),

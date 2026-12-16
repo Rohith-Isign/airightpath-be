@@ -342,7 +342,7 @@ public class InterviewEvaluationService {
 
         // The skill report covers the job's skills and nothing else: each under the job's own name, and every one of
         // them present, a skill nobody asked about shown as not assessed rather than missing or scored zero.
-        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
+        if (schedule.getEffectiveRound().isTechnical()) {
             List<String> required = requiredSkills(schedule.getJobPrefix());
             alignSkillsToJob(result, required);
             if (levelProgression != null) {
@@ -360,7 +360,7 @@ public class InterviewEvaluationService {
         }
         explainNonAnswers(result, notAnswered);
         markFromRatings(result, entries);
-        if (levelProgression != null && schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
+        if (levelProgression != null && schedule.getEffectiveRound().isTechnical()) {
             applyRatedSkillScores(result, levelProgression.averageRatings(entries,
                     requiredSkills(schedule.getJobPrefix())));
         }
@@ -392,7 +392,7 @@ public class InterviewEvaluationService {
         // Pass or fail is decided by the numbers against the role, not by the grader's recommendation: a candidate
         // scored 62% against the role was failed because the grader said Lean No Hire, and nobody could say what the
         // threshold was. The recommendation is brought into line, and a disagreement is flagged for a person.
-        List<String> required = schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+        List<String> required = schedule.getEffectiveRound().isTechnical()
                 ? requiredSkills(schedule.getJobPrefix()) : List.of();
         String graderSaid = result.getRecommendation();
         if (levelProgression != null && applyJdSkillScores(result, required,
@@ -512,7 +512,7 @@ public class InterviewEvaluationService {
         String categorySection = categoryFormatter.buildEvaluationCategorySection(jobPrefix, round);
         // Technical round: a score per skill as well as per category, so the report says how the candidate did in
         // Java, in SQL, in React, and not only in "Technical Skills".
-        if (round == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
+        if (com.rightpath.enums.InterviewRound.orDefault(round).isTechnical()) {
             categorySection = SKILL_SCORES_TEMPLATE + System.lineSeparator() + "                    " + categorySection;
         }
 

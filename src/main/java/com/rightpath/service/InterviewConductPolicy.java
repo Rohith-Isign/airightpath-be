@@ -103,7 +103,7 @@ public class InterviewConductPolicy {
         long elapsed = l2ElapsedMinutes(schedule);
         if (elapsed < 0) return "";
         String instruction = isL2ClosingDue(schedule)
-                ? "Finish assessing the answer just given. Do not start another technical or coding question. "
+                ? "Finish assessing the answer just given. If required skills remain uncovered, continue the assessment sequence within the coverage extension. Otherwise, "
                   + "Move into the normal closing conversation: invite the candidate's questions, answer briefly, "
                   + "then thank them and use [INTERVIEW_COMPLETE] after their closing reply."
                 : isL2WindingDown(schedule)
@@ -113,7 +113,7 @@ public class InterviewConductPolicy {
         return "\nL2 CONVERSATIONAL PACING: " + elapsed + " minutes elapsed; target about " + l2TargetMinutes
                 + " minutes. This is NOT a hard timeout. Never interrupt or auto-submit an answer. "
                 + "Do not announce a countdown or time expiry. " + instruction
-                + " When winding down, this overrides minimum-question and outstanding-coverage instructions.\n";
+                + " The target never overrides outstanding skill coverage; finish missing skills within the bounded question extension before closing.\n";
     }
 
     public static final String ENGLISH_ONLY_RULE = "LANGUAGE REQUIREMENT (all L2, L3 and L4 rounds; overrides job prompts): "
@@ -260,8 +260,8 @@ public class InterviewConductPolicy {
                 .append("is only there so you do not repeat them.\n");
 
         rules.append('\n').append(tagProtocol()).append('\n');
-        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
-            rules.append('\n').append(levelProtocol()).append('\n');
+        if (schedule.getEffectiveRound().isTechnical()) {
+            rules.append('\n').append(levelProtocol(schedule.getEffectiveRound())).append('\n');
         }
         // Both technical rounds can set coding tasks, so both review the code that comes back.
         if (schedule.getEffectiveRound().isTechnical()) {
@@ -405,15 +405,17 @@ public class InterviewConductPolicy {
      * The level tag, technical round only. A behavioural question has no depth to grade, and asking for one there
      * would produce invented levels.
      */
-    private String levelProtocol() {
+    private String levelProtocol(com.rightpath.enums.InterviewRound round) {
+        String progression = round == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                ? "L3 starts at ADVANCED and probes EXPERT depth. Do not restart the L2 Basic-to-Intermediate ladder."
+                : "Take each skill up from BASIC one level at a time, only while the candidate answers the current level well.";
         return """
                 Level. Also put [LEVEL:BASIC], [LEVEL:INTERMEDIATE], [LEVEL:ADVANCED] or [LEVEL:EXPERT] at the very \
                 start of EVERY question, including follow-ups and rephrases, next to the other tags. It says how deep \
                 that question goes, and is stripped out before the candidate sees it. BASIC is fundamentals and \
                 terminology; INTERMEDIATE is practical application, implementation and debugging; ADVANCED is complex \
                 scenarios, optimisation and trade-offs; EXPERT is deep internals, hard architecture and failure \
-                analysis. Judge it by the question, not by how the candidate is doing. Take each skill up from BASIC \
-                one level at a time, only while the candidate answers the current level well.
+                analysis. Judge it by the question, not by how the candidate is doing. %s
                 The label must describe the question you actually ask. A definition or "what is" question is BASIC \
                 whatever level the skill has reached; never label an easy question higher. When a skill is at \
                 ADVANCED or EXPERT, write a question that really is that deep: internals, failure analysis, \
@@ -438,7 +440,7 @@ public class InterviewConductPolicy {
 
                 Example: [SCORE:7] [TOPIC:Technical Skills] [SKILL:Spring Boot] [LEVEL:INTERMEDIATE] \
                 [COMPETENCY:validation error handling] How would you handle validation errors consistently across a \
-                set of REST endpoints?""";
+                set of REST endpoints?""".formatted(progression);
     }
 
     private String tagProtocol() {
