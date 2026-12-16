@@ -73,6 +73,9 @@ public class InterviewReviewTriage {
      * before questions were tied to areas carries no such record and counts as fully covered.
      */
     public double coverage(VoiceEvaluationResult result) {
+        if (result != null && result.getCoverage() != null && Double.isFinite(result.getCoverage())) {
+            return Math.max(0, Math.min(1, result.getCoverage()));
+        }
         if (result == null || result.getCategoryScores() == null || result.getCategoryScores().isEmpty()) {
             return 1.0;
         }

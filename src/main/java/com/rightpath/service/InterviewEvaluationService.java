@@ -222,7 +222,17 @@ public class InterviewEvaluationService {
             // this the flag shows on the first read of an interview and is gone
             // on the second, which is worse than never having shown it.
             InterviewResult resultBefore = schedule.getInterviewResult();
+            boolean valid = validateL3Evidence(schedule, cached, cachedEntries);
+            if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+                if (valid && cached.getMeetsPassMark() != null) {
+                    schedule.setInterviewResult(cached.getMeetsPassMark() ? InterviewResult.PASSED : InterviewResult.FAILED);
+                }
+                schedule.setEvaluationJson(serialise(cached, schedule.getEvaluationJson()));
+            }
             applyTriage(schedule, cached, cachedEntries);
+            if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+                schedule.setEvaluationJson(serialise(cached, schedule.getEvaluationJson()));
+            }
             persistEvaluation(schedule, resultBefore);
             return cached;
         }
@@ -401,6 +411,9 @@ public class InterviewEvaluationService {
             graderSaid = result.getRecommendation();
         } else {
             decide(result, scopePassMark, required);
+        }
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+            decidable = validateL3Evidence(schedule, result, entries);
         }
         if (decidable && result.getRecommendation() != null
                 && !result.getRecommendation().equals(graderSaid)) {
@@ -786,6 +799,10 @@ public class InterviewEvaluationService {
     private void applyTriage(CandidateInterviewSchedule schedule, VoiceEvaluationResult result,
                              List<VoiceConversationEntry> entries) {
         List<String> reasons = new ArrayList<>(reviewTriage.reviewReasons(schedule, result, entries));
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                && "INSUFFICIENT".equals(result.getEvidenceLevel()) && result.getResultReason() != null) {
+            reasons.add(result.getResultReason());
+        }
         result.setReviewReasons(reasons);
         result.setNeedsHumanReview(!reasons.isEmpty());
         schedule.setNeedsHumanReview(!reasons.isEmpty());
@@ -1253,20 +1270,87 @@ public class InterviewEvaluationService {
     /**
      * Each skill's "highest level" as its answers show it, level by level, instead of the grader's own pick. The grader
      * called Machine Learning "Intermediate" above level cards showing its Advanced and Expert questions answered
-     * correctly. A skill with no rated, levelled answers keeps the grader's level.
+     * correctly. A skill with no rated, levelled answers has no verified level.
      */
     static void applyRecordedLevels(VoiceEvaluationResult result, java.util.Map<String, String> recorded) {
-        if (result.getSkillScores() == null || recorded == null || recorded.isEmpty()) {
+        if (result.getSkillScores() == null || recorded == null) {
             return;
         }
         for (VoiceEvaluationResult.SkillScore score : result.getSkillScores()) {
             String level = recorded.get(score.getSkill());
-            if (level != null && score.isAssessed() && !level.equals(score.getHighestLevel())) {
+            if (!score.isAssessed()) level = null;
+            if (!java.util.Objects.equals(level, score.getHighestLevel())) {
                 log.info("Skill {}: highest level {} from the answers, not the grader's {}", score.getSkill(), level,
                         score.getHighestLevel());
                 score.setHighestLevel(level);
             }
         }
+    }
+
+    /** L3 suitability needs recorded depth on the job's skills, not a model's claimed level. */
+    boolean validateL3Evidence(CandidateInterviewSchedule schedule, VoiceEvaluationResult result,
+            List<VoiceConversationEntry> entries) {
+        if (schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) return true;
+        List<String> required = requiredSkills(schedule.getJobPrefix());
+        alignSkillsToJob(result, required);
+        List<VoiceConversationEntry> depthEntries = new ArrayList<>();
+        boolean inScope = false;
+        String skill = null, level = null;
+        java.util.Set<String> ratedLevels = new java.util.HashSet<>();
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() == ConversationRole.INTERVIEWER) {
+                // Keep interviewer turns so the question numbers still match the complete transcript.
+                depthEntries.add(entry);
+                boolean followUp = entry.getTurnKind() != null
+                        && entry.getTurnKind() != com.rightpath.enums.TurnKind.NEW_QUESTION;
+                if (entry.getSkill() != null || !followUp) {
+                    skill = InterviewLevelProgression.canonical(entry.getSkill(), required);
+                }
+                level = entry.getLevel();
+                inScope = skill != null && ("ADVANCED".equals(level) || "EXPERT".equals(level));
+            } else if (entry.getRole() == ConversationRole.CANDIDATE && inScope) {
+                depthEntries.add(entry);
+                if (entry.getReviewedScore() != null || entry.getAnswerScore() != null
+                        || SKIPPED_CONTENT.equals(entry.getContent() == null ? "" : entry.getContent().trim())) {
+                    ratedLevels.add(level);
+                    inScope = false;
+                }
+            }
+        }
+        Map<String, Double> averages = levelProgression == null ? Map.of()
+                : levelProgression.averageRatings(depthEntries, required);
+        if (!applyJdSkillScores(result, required, averages,
+                levelProgression == null ? Map.of() : levelProgression.questionNumbersBySkill(depthEntries, required),
+                scopePassMark)) {
+            result.setOverallScore(0);
+            result.setScopeScore(null);
+            result.setAssessedScore(null);
+            result.setCoverage(0.0);
+            if (result.getSkillScores() != null) result.getSkillScores().forEach(score -> {
+                score.setAssessed(false);
+                score.setScore(0);
+                score.setQuestionNumbers(List.of());
+            });
+        }
+        applyRecordedLevels(result, levelProgression == null ? Map.of()
+                : levelProgression.demonstratedLevels(depthEntries, required));
+        // Category levels from the model are not proof of an asked question's depth.
+        if (result.getCategoryScores() != null) result.getCategoryScores().forEach(score -> score.setHighestLevel(null));
+        boolean complete = !required.isEmpty() && averages.keySet().containsAll(required)
+                && ratedLevels.containsAll(List.of("ADVANCED", "EXPERT"));
+        boolean decidable = complete && !reviewTriage.insufficientEvidence(result, entries);
+        result.setEvidenceLevel(decidable ? "SUFFICIENT" : "INSUFFICIENT");
+        if (!decidable) {
+            result.setRecommendation(null);
+            result.setMeetsPassMark(null);
+            result.setConfidence(null);
+            result.setVerdict(null);
+            result.setObservedSeniority(null);
+            result.setResultReason("L3 suitability is not established: recorded Advanced/Expert answers do not "
+                    + "sufficiently cover the job requirements. Unrecorded or unasked levels receive no achievement credit.");
+            schedule.setInterviewResult(InterviewResult.PENDING);
+        }
+        return decidable;
     }
 
     /** Keeps a stated confidence inside 0..1 — models do return 85 for "85%". */

@@ -321,14 +321,16 @@ public class InterviewLevelProgression {
                 continue;
             }
             boolean skipped = entry.getContent() != null && SKIPPED_CONTENT.equals(entry.getContent().trim());
-            if (!skipped && entry.getAnswerScore() == null) {
+            Integer rating = entry.getReviewedScore() != null ? entry.getReviewedScore() : entry.getAnswerScore();
+            if (!skipped && rating == null) {
                 continue;
             }
             int[] cell = counts.computeIfAbsent(skill, s -> new int[LEVELS.size()][2])[LEVELS.indexOf(level)];
-            if (!skipped && entry.getAnswerScore() >= passScore) {
+            if (!skipped && rating >= passScore) {
                 cell[0]++;
             }
             cell[1]++;
+            level = null; // One rated answer per question.
         }
         Map<String, String> demonstrated = new LinkedHashMap<>();
         counts.forEach((name, byLevel) -> {
