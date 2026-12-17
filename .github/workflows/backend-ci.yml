@@ -21,12 +21,35 @@ jobs:
     name: Spring Boot Build and Test
     runs-on: ubuntu-latest
 
+    # Each CI job gets a fresh database; never use the developer or staging database.
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: Rightpath
+          MYSQL_USER: rightpath_ci
+          MYSQL_PASSWORD: ci-test-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+
+    env:
+      SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:3306/Rightpath?allowPublicKeyRetrieval=true&useSSL=false
+      RIGHTPATH_LEARNING_PREWARM_LESSONS: 'false'
+      SPRING_DATASOURCE_USERNAME: rightpath_ci
+      SPRING_DATASOURCE_PASSWORD: ci-test-password
+
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21

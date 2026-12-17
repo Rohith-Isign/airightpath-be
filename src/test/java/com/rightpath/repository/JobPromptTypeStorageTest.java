@@ -81,8 +81,9 @@ class JobPromptTypeStorageTest {
         List<String> names = List.of(PromptType.values()).stream().map(Enum::name).toList();
 
         assertTrue(names.contains("INTERVIEW_L2_TECHNICAL"));
+        assertTrue(names.contains("INTERVIEW_L3_ADVANCED_TECHNICAL"));
         assertTrue(names.contains("INTERVIEW_L4_MANAGERIAL"));
-        assertEquals(3, names.stream().filter(n -> n.startsWith("INTERVIEW")).count(),
-                "INTERVIEW plus the two rounds — a fourth means the migration's length needs checking");
+        assertEquals(4, names.stream().filter(n -> n.startsWith("INTERVIEW")).count(),
+                "INTERVIEW plus L2, L3, and L4; new rounds must also fit the column length checked above");
     }
 }
