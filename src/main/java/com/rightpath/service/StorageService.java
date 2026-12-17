@@ -99,6 +99,10 @@ public interface StorageService {
 	/** Throw away a started upload that will not be finished. */
 	void abortMultipartUpload(String containerName, String fileName, String uploadId);
 
+	/** Delete an object previously stored by {@link #uploadFile}, if supported. */
+	default void deleteObject(String storedReference) {
+	}
+
 	/**
 	 * Checks whether at least one uploaded part exists in storage for this multipart upload.
 	 * Defaults to true when not implemented so empty-abort logic never discards parts on fallback storage.
