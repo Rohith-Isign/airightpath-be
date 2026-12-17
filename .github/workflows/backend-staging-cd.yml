@@ -9,14 +9,6 @@ on:
         required: true
         type: string
 
-  workflow_dispatch:
-    inputs:
-      commit_sha:
-        description: Commit SHA to deploy (default: staging branch)
-        required: false
-        default: staging
-        type: string
-
 permissions:
   id-token: write
   contents: read
