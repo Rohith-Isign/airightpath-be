@@ -40,6 +40,7 @@ public class ShowcaseProfileDto {
 	public static class ProjectSocialLinkDto {
 		private String label;
 		private String url;
+		private String description;
 	}
 
 	@Data
