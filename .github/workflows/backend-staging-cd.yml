@@ -4,7 +4,7 @@ name: RightPath Backend Staging CD
 on:
   workflow_run:
     workflows:
-      - RightPath Backend CI
+      - RightPath Backend Staging CI
     types:
       - completed
     branches:
