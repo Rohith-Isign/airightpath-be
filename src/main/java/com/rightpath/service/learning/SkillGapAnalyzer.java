@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.rightpath.dto.learning.LearningDtos.EvidenceSource;
+import com.rightpath.dto.learning.LearningDtos.SkillRoundScore;
 import com.rightpath.dto.learning.LearningDtos.JobOption;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
 import com.rightpath.dto.learning.LearningDtos.SkillGap;
@@ -152,6 +153,9 @@ public class SkillGapAnalyzer {
         Map<String, GapBuilder> gaps = new LinkedHashMap<>();
         Map<String, SkillStrength> strengths = new LinkedHashMap<>();
         List<EvidenceSource> sources = new ArrayList<>();
+        // Every assessed (skill, round, score). Unlike gaps, nothing here is superseded:
+        // the roadmap needs each round's own reading to show a trend.
+        List<SkillRoundScore> roundScores = new ArrayList<>();
         LocalDateTime asOf = null;
 
         // Newest first, so the latest evidence on a skill is the one that stands. Withheld levels are skipped
@@ -172,7 +176,7 @@ public class SkillGapAnalyzer {
                     + " interview", schedule.getEndedAt(), (int) Math.round(eval.getOverallScore() * 10),
                     unanswered.size(), unanswered, schedule.isNeedsHumanReview(), reviewed));
             asOf = max(asOf, schedule.getEndedAt());
-            collectFromInterview(eval, stage, unanswered, gaps, strengths);
+            collectFromInterview(eval, stage, unanswered, gaps, strengths, roundScores);
         }
 
         List<Result> l1Results = visible.contains(ResultLevel.L1)
@@ -191,6 +195,7 @@ public class SkillGapAnalyzer {
             sources.add(new EvidenceSource(stage, "L1 " + result.getAssessmentType().name().toLowerCase(Locale.ROOT)
                     + " assessment", result.getSubmittedAt(), pct, 0, List.of(), false, false));
             asOf = max(asOf, result.getSubmittedAt());
+            roundScores.add(new SkillRoundScore(skill, stage, pct));
             String evidence = "Scored " + pct + "% in the L1 " + result.getAssessmentType().name().toLowerCase(Locale.ROOT)
                     + " assessment.";
             if (pct >= TARGET_SCORE) {
@@ -213,11 +218,12 @@ public class SkillGapAnalyzer {
                 .sorted(Comparator.comparingInt(SkillStrength::score).reversed())
                 .toList();
         return new SkillGapReport(jobPrefix, jobTitle(jobPrefix), asOf, gapList, strengthList, sources,
-                visible.stream().sorted().map(Enum::name).toList(), DISCLAIMER);
+                visible.stream().sorted().map(Enum::name).toList(), List.copyOf(roundScores), DISCLAIMER);
     }
 
     private void collectFromInterview(VoiceEvaluationResult eval, String stage, List<String> unanswered,
-            Map<String, GapBuilder> gaps, Map<String, SkillStrength> strengths) {
+            Map<String, GapBuilder> gaps, Map<String, SkillStrength> strengths,
+            List<SkillRoundScore> roundScores) {
         Map<Integer, VoiceEvaluationResult.AnswerNote> notes = new LinkedHashMap<>();
         if (eval.getAnswerNotes() != null) {
             eval.getAnswerNotes().forEach(n -> notes.put(n.getQuestionNumber(), n));
@@ -257,6 +263,7 @@ public class SkillGapAnalyzer {
                 continue;
             }
             int pct = (int) Math.round(s.score * 10);
+            roundScores.add(new SkillRoundScore(s.name.trim(), stage, pct));
             if (existing != null && !"NOT_ASSESSED".equals(existing.status)) {
                 continue; // a newer interview already scored this skill
             }

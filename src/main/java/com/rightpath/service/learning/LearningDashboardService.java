@@ -42,13 +42,19 @@ public class LearningDashboardService {
     @Transactional(readOnly = true)
     public DashboardView dashboard(String email) {
         List<LearningJob> jobs = analyzer.jobs(email);
+        // So the page can tell "nothing released yet" apart from "nothing to release".
+        java.util.Set<String> released = new java.util.HashSet<>();
+        jobs.forEach(j -> released.add(j.jobPrefix()));
+        int awaitingRelease = (int) analyzer.allJobs(email).stream()
+                .filter(j -> !released.contains(j.jobPrefix()))
+                .count();
         List<LearningTopic> topics = topicRepository.findByCandidateEmailIgnoreCase(email);
         int completed = (int) topics.stream().filter(t -> LearningTopic.COMPLETED.equals(t.getStatus())).count();
         int inProgress = (int) topics.stream().filter(t -> LearningTopic.IN_PROGRESS.equals(t.getStatus())).count();
         int[] practice = tutor.practiceStats(email);
         Integer[] coaching = professor.stats(email);
         var notes = tutor.allNotes(email);
-        return new DashboardView(entitlements.view(email), jobs, topics.size(), completed, inProgress, practice[0],
+        return new DashboardView(entitlements.view(email), jobs, awaitingRelease, topics.size(), completed, inProgress, practice[0],
                 practice[1], notes.size(), coaching[0], coaching[1],
                 career.latestAttempt(email, jobs.isEmpty() ? null : jobs.get(0).jobPrefix()),
                 notes.stream().limit(5).toList());

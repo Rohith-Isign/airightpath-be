@@ -96,14 +96,16 @@ public final class PracticeDtos {
     }
 
     /**
-     * A coding problem. The hidden tests are never sent; only how many there are.
+     * A learning-practice coding problem. All test cases are included for practice;
+     * formal coding assessments use separate DTOs and continue to keep their tests hidden.
      * The reference solution is sent once it is unlocked (solved, or tried
      * {@code solutionUnlockAttempts} times).
      */
-    public record CodingView(String statement, String inputFormat, String outputFormat, String constraints,
-            List<SampleView> samples, List<String> hints, int hiddenTests, List<String> languages,
-            Map<String, String> starterCode, String lastLanguage, String lastCode, boolean solutionUnlocked,
-            int solutionUnlockAttempts, String solution, String solutionLanguage) {
+    public record CodingView(
+            String statement, String inputFormat, String outputFormat, String constraints,
+            List<SampleView> samples, List<SampleView> testCases, List<String> hints, int hiddenTests,
+            List<String> languages, Map<String, String> starterCode, String lastLanguage, String lastCode,
+            boolean solutionUnlocked, int solutionUnlockAttempts, String solution, String solutionLanguage) {
     }
 
     public record SampleView(String input, String output, String explanation) {

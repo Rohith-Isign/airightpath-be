@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import com.rightpath.dto.learning.LearningDtos.SkillGap;
 import com.rightpath.dto.learning.LearningDtos.SkillGapReport;
+import com.rightpath.dto.learning.LearningDtos.SkillRoundScore;
 import com.rightpath.dto.voice.VoiceEvaluationResult;
 import com.rightpath.entity.CandidateInterviewSchedule;
 import com.rightpath.entity.Result;
@@ -77,6 +78,18 @@ class SkillGapAnalyzerTest {
                 .endedAt(LocalDateTime.now()).evaluationJson(ai.toJson(eval)).build();
         when(schedules.findByEmailIgnoreCaseAndAttemptStatusAndEvaluationJsonIsNotNullAndDeletedAtIsNullOrderByEndedAtDesc(
                 EMAIL, AttemptStatus.COMPLETED)).thenReturn(List.of(s));
+    }
+
+    /** Several rounds, newest first, the way the repository returns them. */
+    private void rounds(List<InterviewRound> order, List<VoiceEvaluationResult> evals) {
+        List<CandidateInterviewSchedule> list = new java.util.ArrayList<>();
+        for (int i = 0; i < order.size(); i++) {
+            list.add(CandidateInterviewSchedule.builder().id((long) (i + 1)).jobPrefix(JOB).email(EMAIL)
+                    .round(order.get(i)).attemptStatus(AttemptStatus.COMPLETED)
+                    .endedAt(LocalDateTime.now().minusDays(i)).evaluationJson(ai.toJson(evals.get(i))).build());
+        }
+        when(schedules.findByEmailIgnoreCaseAndAttemptStatusAndEvaluationJsonIsNotNullAndDeletedAtIsNullOrderByEndedAtDesc(
+                EMAIL, AttemptStatus.COMPLETED)).thenReturn(list);
     }
 
     private static VoiceEvaluationResult.SkillScore skill(String name, double score, boolean assessed,
@@ -182,5 +195,39 @@ class SkillGapAnalyzerTest {
         assertEquals(1, source.unansweredCount());
         assertEquals(List.of("Docker"), source.unansweredTopics());
         assertFalse(source.humanReviewed());
+    }
+
+    @Test
+    void aSkillScoredInTwoRoundsKeepsBothReadingsSoTheRoadmapCanShowTheTrend() {
+        rounds(List.of(InterviewRound.L3_ADVANCED_TECHNICAL, InterviewRound.L2_TECHNICAL),
+                List.of(VoiceEvaluationResult.builder().overallScore(6)
+                        .skillScores(List.of(skill("Data Structures", 4.1, true, List.of(1)))).build(),
+                        VoiceEvaluationResult.builder().overallScore(6)
+                                .skillScores(List.of(skill("Data Structures", 5.5, true, List.of(1)))).build()));
+
+        SkillGapReport report = analyzer.analyze(EMAIL, JOB);
+
+        // The gap shows the newest reading only, as before.
+        assertEquals(41, report.gaps().get(0).currentScore());
+        assertEquals("L3_ADVANCED_TECHNICAL", report.gaps().get(0).sourceStage());
+        // The round scores keep both, so a falling skill is visible.
+        assertEquals(List.of(new SkillRoundScore("Data Structures", "L3_ADVANCED_TECHNICAL", 41),
+                new SkillRoundScore("Data Structures", "L2_TECHNICAL", 55)), report.roundScores());
+    }
+
+    @Test
+    void anUntestedSkillGetsNoRoundScore() {
+        interview(VoiceEvaluationResult.builder().overallScore(6)
+                .skillScores(List.of(skill("Kafka", 0, false, List.of()))).build());
+
+        assertTrue(analyzer.analyze(EMAIL, JOB).roundScores().isEmpty());
+    }
+
+    @Test
+    void aWithheldRoundContributesNoRoundScore() {
+        interview(VoiceEvaluationResult.builder().overallScore(6)
+                .skillScores(List.of(skill("Spring Boot", 4, true, List.of(1)))).build());
+
+        assertTrue(analyzer.analyze(EMAIL, JOB, EnumSet.of(ResultLevel.L1)).roundScores().isEmpty());
     }
 }

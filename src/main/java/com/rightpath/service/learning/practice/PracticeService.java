@@ -779,10 +779,13 @@ public class PracticeService {
             boolean unlocked = solutionUnlocked(item);
             Map<String, String> starters = new LinkedHashMap<>();
             s.languages().forEach(l -> starters.put(l, STARTER_CODE.getOrDefault(l, "")));
-            coding = new CodingView(c.statement(), c.inputFormat(), c.outputFormat(), c.constraints(),
-                    c.samples().stream().map(x -> new SampleView(x.input(), x.output(), x.explanation())).toList(),
-                    c.hints(), a.tests().size(), s.languages(), starters, item.getLastLanguage(), item.getLastCode(),
-                    unlocked, SOLUTION_UNLOCK_ATTEMPTS, unlocked ? a.solution() : null,
+            List<SampleView> samples = c.samples().stream()
+                    .map(x -> new SampleView(x.input(), x.output(), x.explanation())).toList();
+            List<SampleView> testCases = new ArrayList<>(samples);
+            a.tests().stream().map(x -> new SampleView(x.input(), x.output(), null)).forEach(testCases::add);
+            coding = new CodingView(c.statement(), c.inputFormat(), c.outputFormat(), c.constraints(), samples,
+                    testCases, c.hints(), a.tests().size(), s.languages(), starters, item.getLastLanguage(),
+                    item.getLastCode(), unlocked, SOLUTION_UNLOCK_ATTEMPTS, unlocked ? a.solution() : null,
                     unlocked ? a.solutionLanguage() : null);
         }
         return new ItemView(item.getItemKey(), s.key(), s.title(), item.getTopicKey(), t == null ? "" : t.title(),

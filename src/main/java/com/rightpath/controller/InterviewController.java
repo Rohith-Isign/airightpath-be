@@ -327,6 +327,7 @@ public class InterviewController {
 				.stream()
 				.filter(s -> !s.isDeleted() && s.getEvaluationJson() != null && !s.getEvaluationJson().isBlank())
 				.map(CandidateInterviewScheduleDTO::new)
+				.map(dto -> resultGuard.redactIfHidden(authentication, dto))
 				.toList();
 		return ResponseEntity.ok(history);
 	}

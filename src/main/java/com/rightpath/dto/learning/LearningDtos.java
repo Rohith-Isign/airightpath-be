@@ -136,6 +136,15 @@ public final class LearningDtos {
             boolean humanReviewed) {
     }
 
+    /**
+     * One skill's score in one released round, so the roadmap can show how a skill
+     * read in each round and whether it is rising or falling. Every assessed score
+     * is listed, including rounds whose reading a newer result has since superseded
+     * in {@link SkillGap}.
+     */
+    public record SkillRoundScore(String skillName, String stage, int score) {
+    }
+
     public record SkillGapReport(
             String jobPrefix,
             String jobTitle,
@@ -145,6 +154,8 @@ public final class LearningDtos {
             List<EvidenceSource> sources,
             // Levels released to the candidate for this job (L1..L4), in order; the page shows only these.
             List<String> visibleLevels,
+            // Every assessed (skill, round, score), newest round first; the roadmap pivots it per skill.
+            List<SkillRoundScore> roundScores,
             String disclaimer) {
     }
 
@@ -330,6 +341,9 @@ public final class LearningDtos {
     public record DashboardView(
             EntitlementView access,
             List<LearningJob> jobs,
+            // Jobs the candidate has scored results for that are not released to them yet.
+            // A count only: which levels, and what they scored, stays withheld.
+            int jobsAwaitingRelease,
             int topicsTotal,
             int topicsCompleted,
             int topicsInProgress,
