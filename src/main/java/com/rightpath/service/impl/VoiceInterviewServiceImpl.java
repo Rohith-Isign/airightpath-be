@@ -186,6 +186,24 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @Value("${interview.abandoned-after-hours:12}")
     private int abandonedAfterHours;
 
+    /**
+     * How long, in minutes, a candidate whose interview was interrupted (a reload, a dropped connection, a closed
+     * tab) has to get back in. The clock runs from the page's last check-in. Past it the interview is submitted as
+     * it stands, whether or not the candidate ever returns. 0 turns the rule off.
+     */
+    @Value("${interview.reconnect-window-minutes:15}")
+    private int reconnectWindowMinutes;
+
+    /** Whether this interview's page has been gone longer than the reconnect window allows. */
+    private boolean reconnectWindowLapsed(CandidateInterviewSchedule schedule, LocalDateTime nowUtc) {
+        if (reconnectWindowMinutes <= 0 || schedule.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+            return false;
+        }
+        LocalDateTime lastSeen = schedule.getLastHeartbeatAt();
+        // No check-in on record (it began before this existed): not ours to judge, the abandoned sweep covers it.
+        return lastSeen != null && lastSeen.isBefore(nowUtc.minusMinutes(reconnectWindowMinutes));
+    }
+
     public VoiceInterviewServiceImpl(
             CandidateInterviewScheduleRepository scheduleRepo,
             VoiceConversationEntryRepository entryRepository,
@@ -427,6 +445,16 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             Long scheduleId, String clientSessionId) {
         CandidateInterviewSchedule schedule = resolveSchedule(jobPrefix, email, scheduleId);
 
+        // Gone longer than the reconnect window: too late to rejoin. Only refused here (throwing undoes anything
+        // written in this call); the sweep that runs every minute is what submits the interview.
+        LocalDateTime startedCallAt = LocalDateTime.now(ZoneOffset.UTC);
+        if (reconnectWindowLapsed(schedule, startedCallAt)) {
+            log.warn("Interview {} cannot be rejoined: no check-in for over {} minutes", schedule.getId(),
+                    reconnectWindowMinutes);
+            throw new IllegalStateException("You were disconnected for more than " + reconnectWindowMinutes
+                    + " minutes, so this interview has been submitted and cannot be continued.");
+        }
+
         // The tab's own session id, so a reload in the same tab is the same session; a new one otherwise.
         String sessionId = com.rightpath.service.ExamSessionLock.isValidSessionId(clientSessionId)
                 ? clientSessionId : java.util.UUID.randomUUID().toString();
@@ -443,6 +471,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         boolean takenOver = schedule.getAttemptStatus() == AttemptStatus.IN_PROGRESS
                 && schedule.getActiveSessionId() != null && !schedule.getActiveSessionId().equals(sessionId);
         schedule.setActiveSessionId(sessionId);
+        // Back in: the reconnect window starts again from now.
+        schedule.setLastHeartbeatAt(startedCallAt);
         scheduleRepo.save(schedule);
         if (takenOver) {
             log.warn("Interview {} opened in another window; the earlier window is closed", schedule.getId());
@@ -660,6 +690,23 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     .scheduleId(scheduleId)
                     .attemptStatus(schedule.getAttemptStatus().name())
                     .reason("NOT_STARTED")
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        // Away longer than the reconnect window: submit it as it stands, and tell the page it is over.
+        if (reconnectWindowLapsed(schedule, nowUtc)) {
+            log.warn("Interview {} not resumed: no check-in for over {} minutes; submitting", scheduleId,
+                    reconnectWindowMinutes);
+            finalizeTimedOutInterview(schedule);
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(AttemptStatus.COMPLETED.name())
+                    .completionReason(CompletionReason.TIMEOUT.name())
+                    .reason("TIME_EXPIRED")
+                    .startedAt(schedule.getStartedAt())
                     .interviewerName(schedule.getInterviewerName())
                     .serverTime(nowUtc)
                     .build();
@@ -2514,6 +2561,37 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             } else {
                 triggerAll.run();
             }
+        }
+    }
+
+    /**
+     * Submits interviews whose candidate did not get back in within the reconnect window.
+     *
+     * <p>Runs every minute so an interview is closed shortly after its window ends rather than at the next
+     * five-minute sweep. The window counts from the page's last check-in (every 15 seconds while it is open), so a
+     * reload or a brief connection drop never comes close to it, and an interview that is still open is never
+     * touched. Closed the same way as a timed-out one, so the evaluation runs on what was answered.</p>
+     */
+    @Scheduled(fixedRate = 60000)
+    @SchedulerLock(name = "enforceReconnectWindow", lockAtLeastFor = "PT30S", lockAtMostFor = "PT5M")
+    @Transactional
+    public void enforceReconnectWindow() {
+        if (reconnectWindowMinutes <= 0) {
+            return;
+        }
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime cutoff = nowUtc.minusMinutes(reconnectWindowMinutes);
+        for (CandidateInterviewSchedule schedule : scheduleRepo
+                .findByAttemptStatusAndLastHeartbeatAtBefore(AttemptStatus.IN_PROGRESS, cutoff)) {
+            log.warn("Submitting interview {}: candidate not back within {} minutes (last seen {})",
+                    schedule.getId(), reconnectWindowMinutes, schedule.getLastHeartbeatAt());
+            finalizeTimedOutInterview(schedule);
+            // If the page is somehow still listening, tell it the interview is over.
+            messagingTemplate.convertAndSend(
+                    "/topic/interview/" + schedule.getId() + "/response-complete",
+                    Map.of("isComplete", true, "terminated", true,
+                            "reason", "Interview submitted: you were disconnected for over "
+                                    + reconnectWindowMinutes + " minutes"));
         }
     }
 
