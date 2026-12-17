@@ -1336,10 +1336,22 @@ public class InterviewEvaluationService {
                 : levelProgression.demonstratedLevels(depthEntries, required));
         // Category levels from the model are not proof of an asked question's depth.
         if (result.getCategoryScores() != null) result.getCategoryScores().forEach(score -> score.setHighestLevel(null));
-        boolean complete = !required.isEmpty() && averages.keySet().containsAll(required)
-                && ratedLevels.containsAll(List.of("ADVANCED", "EXPERT"));
-        boolean decidable = complete && !reviewTriage.insufficientEvidence(result, entries);
-        result.setEvidenceLevel(decidable ? "SUFFICIENT" : "INSUFFICIENT");
+        boolean skillsCovered = !required.isEmpty() && averages.keySet().containsAll(required);
+        boolean bothDepths = ratedLevels.containsAll(List.of("ADVANCED", "EXPERT"));
+        // Weak Advanced answers across the job's skills can establish a failure without asking Expert questions.
+        // Missing Expert evidence must still prevent an unsupported positive suitability decision.
+        boolean failedAtAdvanced = ratedLevels.contains("ADVANCED")
+                && Boolean.FALSE.equals(result.getMeetsPassMark());
+        boolean decidable = skillsCovered && (bothDepths || failedAtAdvanced)
+                && !reviewTriage.insufficientEvidence(result, depthEntries);
+        result.setEvidenceLevel(decidable ? (bothDepths ? "SUFFICIENT" : "PARTIAL") : "INSUFFICIENT");
+        if (decidable) {
+            // Cached incomplete results have a null recommendation; recover it from the newly validated score.
+            double fit = result.getScopeScore();
+            result.setRecommendation(Boolean.TRUE.equals(result.getMeetsPassMark())
+                    ? (fit >= scopePassMark + 15 ? "HIRE" : "LEAN_HIRE")
+                    : (fit < scopePassMark - 20 ? "NO_HIRE" : "LEAN_NO_HIRE"));
+        }
         if (!decidable) {
             result.setRecommendation(null);
             result.setMeetsPassMark(null);

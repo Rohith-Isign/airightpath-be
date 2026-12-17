@@ -85,4 +85,37 @@ class L3EvidenceValidationTest {
         assertThat(schedule.getEvaluationJson()).contains("INSUFFICIENT");
         verifyNoInteractions(ai);
     }
+    @Test void weakAdvancedAnswersCanFailWithoutExpertQuestions() {
+        var result = claimed();
+        result.setRecommendation(null); // A previously cached incomplete evaluation.
+        assertThat(service.validateL3Evidence(schedule, result, qa("ADVANCED", "Java", 3))).isTrue();
+        assertThat(result.getOverallScore()).isEqualTo(3.0);
+        assertThat(result.getEvidenceLevel()).isEqualTo("PARTIAL");
+        assertThat(result.getMeetsPassMark()).isFalse();
+        assertThat(result.getRecommendation()).isEqualTo("NO_HIRE");
+        assertThat(result.getSkillScores().getFirst().getHighestLevel()).isEqualTo("NONE");
+    }
+    @Test void cachedIncompleteLowScoreBecomesAFailureOnRead() throws Exception {
+        var previous = claimed();
+        previous.setRecommendation(null);
+        previous.setEvidenceLevel("INSUFFICIENT");
+        schedule.setInterviewResult(InterviewResult.PENDING);
+        schedule.setEvaluationJson(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(previous));
+        when(schedules.findById(17L)).thenReturn(Optional.of(schedule));
+        when(repository.findByInterviewScheduleIdOrderByTimestampAsc(17L)).thenReturn(qa("ADVANCED", "Java", 3));
+        var result = service.evaluateInterview(17L);
+        assertThat(result.getOverallScore()).isEqualTo(3.0);
+        assertThat(result.getMeetsPassMark()).isFalse();
+        assertThat(schedule.getInterviewResult()).isEqualTo(InterviewResult.FAILED);
+        verifyNoInteractions(ai);
+    }
+    @Test void tooFewRatedAnswersStillRequireReview() {
+        var triage = new InterviewReviewTriage();
+        ReflectionTestUtils.setField(triage, "minAnswers", 5);
+        ReflectionTestUtils.setField(service, "reviewTriage", triage);
+        var result = claimed();
+        assertThat(service.validateL3Evidence(schedule, result, qa("ADVANCED", "Java", 3))).isFalse();
+        assertThat(result.getOverallScore()).isEqualTo(3.0);
+        assertThat(result.getMeetsPassMark()).isNull();
+    }
 }
