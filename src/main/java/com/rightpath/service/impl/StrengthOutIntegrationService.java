@@ -60,16 +60,52 @@ public class StrengthOutIntegrationService {
     @Value("${integrations.strengthout.base-url:http://localhost:8080}")
     private String strengthOutBaseUrl;
 
-    @Value("${integrations.strengthout.api-key:rightpath_secret_key_2026}")
+    /**
+     * The shared secret both applications present to each other. No built-in default: one that ships in the source is
+     * not a secret. Unset, StrengthOut refuses every sync and this side refuses every key presented to it.
+     */
+    @Value("${integrations.strengthout.api-key:}")
     private String strengthOutApiKey;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    /** How many times a sync is tried in all (1 = never retried). Only temporary failures are retried. */
+    @Value("${integrations.strengthout.max-attempts:3}")
+    private int maxAttempts;
+
+    /** The wait before the second try; it doubles for each one after (1s, 2s, 4s...), plus a little jitter. */
+    @Value("${integrations.strengthout.retry-backoff-ms:1000}")
+    private long retryBackoffMs;
+
+    @Value("${integrations.strengthout.connect-timeout-ms:5000}")
+    private int connectTimeoutMs;
+
+    /** Generous: a sync carries the transcript, the resume and the full evaluation, and the far end stores it all. */
+    @Value("${integrations.strengthout.read-timeout-ms:60000}")
+    private int readTimeoutMs;
+
+    /** Built once the timeouts are known. A bare RestTemplate has none and would wait on a stalled server forever. */
+    private RestTemplate restTemplate;
+
+    @jakarta.annotation.PostConstruct
+    void initHttpClient() {
+        org.springframework.http.client.SimpleClientHttpRequestFactory factory =
+                new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(connectTimeoutMs);
+        factory.setReadTimeout(readTimeoutMs);
+        this.restTemplate = new RestTemplate(factory);
+        if (strengthOutApiKey == null || strengthOutApiKey.isBlank()) {
+            log.warn("integrations.strengthout.api-key is not set: moving candidates to StrengthOut will be refused "
+                    + "until STRENGHTOUT_API_KEY is configured.");
+        }
+    }
 
     public boolean isValidIntegrationKey(String apiKeyHeader) {
-        if (apiKeyHeader == null || apiKeyHeader.isBlank()) {
+        if (apiKeyHeader == null || apiKeyHeader.isBlank() || strengthOutApiKey == null || strengthOutApiKey.isBlank()) {
             return false;
         }
-        return strengthOutApiKey != null && strengthOutApiKey.trim().equals(apiKeyHeader.trim());
+        // Constant time, so how long the check takes does not say how many leading characters were right.
+        return java.security.MessageDigest.isEqual(
+                strengthOutApiKey.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                apiKeyHeader.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     @Transactional
@@ -342,29 +378,83 @@ public class StrengthOutIntegrationService {
                 : strengthOutBaseUrl;
         String endpoint = base + "/api/v1/integrations/rightpath/candidates?updateIfExists=true";
 
+        if (strengthOutApiKey == null || strengthOutApiKey.isBlank()) {
+            throw new IllegalStateException(
+                    "The StrengthOut API key is not configured (set STRENGHTOUT_API_KEY), so nothing can be moved.");
+        }
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("X-RightPath-Key", strengthOutApiKey);
+        headers.set("X-RightPath-Key", strengthOutApiKey.trim());
+        HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
 
-        try {
-            ResponseEntity<String> response = restTemplate.exchange(
-                    endpoint,
-                    HttpMethod.POST,
-                    new HttpEntity<>(payload, headers),
-                    String.class
-            );
-            JsonNode root = EVALUATION_MAPPER.readTree(response.getBody());
-            return root.has("data") ? root.get("data") : root;
-        } catch (HttpClientErrorException | HttpServerErrorException e) {
-            log.error("StrengthOut API error syncing {}: {} - {}", contextLabel, e.getStatusCode(), e.getResponseBodyAsString());
-            throw new IllegalStateException("StrengthOut rejected sync: " + extractMessage(e.getResponseBodyAsString(), e.getMessage()));
-        } catch (ResourceAccessException e) {
-            log.error("StrengthOut unreachable at {}: {}", endpoint, e.getMessage());
-            throw new IllegalStateException("Unable to reach StrengthOut server at " + base + ". Ensure StrengthOut backend is running.");
-        } catch (Exception e) {
-            log.error("Failed syncing {} to StrengthOut", contextLabel, e);
-            throw new IllegalStateException("Failed to move candidate to StrengthOut: " + e.getMessage());
+        // Retried only when the failure is temporary: the server did not answer, or answered that it was busy or
+        // broken. Sending the same candidate again is harmless — StrengthOut matches on email and on the interview's
+        // own id, so a repeat updates what is there and never adds a second copy. A refusal (a bad key, bad data)
+        // would be refused again, so it stops at once with the reason.
+        int attempts = Math.max(1, maxAttempts);
+        String lastProblem = "no response";
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            try {
+                ResponseEntity<String> response = restTemplate.exchange(endpoint, HttpMethod.POST, request, String.class);
+                return readSyncReply(response.getBody(), contextLabel);
+            } catch (HttpClientErrorException e) {
+                log.error("StrengthOut refused {}: {} - {}", contextLabel, e.getStatusCode(), e.getResponseBodyAsString());
+                int code = e.getStatusCode().value();
+                if (code != 408 && code != 429) {
+                    if (code == 401 || code == 403) {
+                        throw new IllegalStateException(
+                                "StrengthOut did not accept RightPath's credentials. Check that STRENGHTOUT_API_KEY here "
+                                        + "matches RIGHTPATH_API_KEY on StrengthOut.");
+                    }
+                    throw new IllegalStateException(
+                            "StrengthOut rejected sync: " + extractMessage(e.getResponseBodyAsString(), e.getMessage()));
+                }
+                lastProblem = "StrengthOut asked us to slow down (" + code + ")";
+            } catch (HttpServerErrorException e) {
+                lastProblem = "StrengthOut error " + e.getStatusCode().value() + ": "
+                        + extractMessage(e.getResponseBodyAsString(), e.getMessage());
+            } catch (ResourceAccessException e) {
+                lastProblem = "Unable to reach StrengthOut at " + base + " (" + e.getMessage() + ")";
+            } catch (org.springframework.web.client.RestClientException e) {
+                lastProblem = "Unexpected reply from StrengthOut: " + e.getMessage();
+            }
+            if (attempt < attempts) {
+                long wait = retryBackoffMs * (1L << (attempt - 1))
+                        + java.util.concurrent.ThreadLocalRandom.current().nextLong(0, 250);
+                log.warn("Sync of {} failed (attempt {} of {}): {}. Retrying in {} ms.", contextLabel, attempt, attempts,
+                        lastProblem, wait);
+                try {
+                    Thread.sleep(wait);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Moving the candidate to StrengthOut was interrupted.");
+                }
+            }
         }
+        log.error("Giving up on {} after {} attempts: {}", contextLabel, attempts, lastProblem);
+        throw new IllegalStateException("Could not move the candidate to StrengthOut after " + attempts
+                + " attempts. " + lastProblem + " Nothing was lost; try again shortly.");
+    }
+
+    /** The reply's data, or a failure when StrengthOut says it did not take the candidate. */
+    private JsonNode readSyncReply(String body, String contextLabel) {
+        JsonNode root;
+        try {
+            root = EVALUATION_MAPPER.readTree(body);
+        } catch (Exception e) {
+            throw new IllegalStateException("StrengthOut sent a reply that could not be read for " + contextLabel + ".");
+        }
+        if (root == null || root.isMissingNode() || root.isNull()) {
+            throw new IllegalStateException("StrengthOut sent an empty reply for " + contextLabel + ".");
+        }
+        JsonNode data = root.has("data") ? root.get("data") : root;
+        // StrengthOut answers 200 with status FAILED for a candidate it declined (say, the email belongs to a company
+        // account). That is not a move, and must not be recorded as one.
+        if (data.hasNonNull("status") && "FAILED".equalsIgnoreCase(data.get("status").asText())) {
+            throw new IllegalStateException("StrengthOut did not accept the candidate: "
+                    + (data.hasNonNull("message") ? data.get("message").asText() : "no reason given"));
+        }
+        return data;
     }
 
     private Map<String, Object> syncL1AssessmentIfPresent(String jobPrefix, String email) {
@@ -400,7 +490,7 @@ public class StrengthOutIntegrationService {
         Users user = usersRepository.findById(email).orElse(null);
         JobApplicationForCandidate application = jobApplicationRepository
                 .findByJobPost_JobPrefixAndUser_Email(jobPrefix, email)
-                .orElseGet(() -> jobApplicationRepository.findByUserEmail(email).stream().findFirst().orElse(null));
+                .orElse(null);
         JobPost jobPost = jobPostRepository.findByJobPrefix(jobPrefix).orElse(null);
 
         Map<String, Object> aptitudeReport = buildAptitudeReport(latestAptitudeAssessment, latestAptitudeResult, hasAptitudeSat);
@@ -499,7 +589,7 @@ public class StrengthOutIntegrationService {
         Users user = usersRepository.findById(email).orElse(null);
         JobApplicationForCandidate application = jobApplicationRepository
                 .findByJobPost_JobPrefixAndUser_Email(jobPrefix, email)
-                .orElseGet(() -> jobApplicationRepository.findByUserEmail(email).stream().findFirst().orElse(null));
+                .orElse(null);
         JobPost jobPost = jobPostRepository.findByJobPrefix(jobPrefix).orElse(null);
         InterviewReview review = interviewReviewService.find(schedule.getId()).orElse(null);
 
@@ -538,7 +628,8 @@ public class StrengthOutIntegrationService {
                 user,
                 application,
                 jobPost,
-                "Technical Candidate (RightPath L2 Verified)",
+                // The round actually sat: an L3 or L4 candidate is not "L2 Verified".
+                "Technical Candidate (RightPath " + schedule.getEffectiveRound().shortName() + " Verified)",
                 evaluation != null ? evaluation.getSummary() : null,
                 collectSkills(jobPost, evaluation)
         );
@@ -616,8 +707,11 @@ public class StrengthOutIntegrationService {
         );
         Integer expMonths = parseExperienceMonths(application != null ? application.getExperience() : null);
 
-        payload.put("rightPathUserId", email);
-        payload.put("email", email);
+        // StrengthOut matches people by email, so send it the way it will be compared: trimmed and lower-case. A
+        // stray space or capital would otherwise be a different person to it, and a second record.
+        String canonicalEmail = email.trim().toLowerCase(Locale.ROOT);
+        payload.put("rightPathUserId", canonicalEmail);
+        payload.put("email", canonicalEmail);
         payload.put("firstName", firstName);
         payload.put("lastName", lastName);
         payload.put("phone", phone);
@@ -633,20 +727,17 @@ public class StrengthOutIntegrationService {
             payload.put("avatarUrl", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(user.getProfileImage()));
         }
 
-        // Attach Resume if available and safely sized
-        try {
-            ResumeDownload resume = resumeService.getResumeForDownload(email, jobPrefix);
-            if (resume != null && resume.data() != null && resume.data().length > 0 && resume.data().length <= MAX_RESUME_SYNC_BYTES) {
-                payload.put("resumeName", resume.fileName());
-                payload.put("resumeContentType", resume.contentType());
-                payload.put("resumeBase64", Base64.getEncoder().encodeToString(resume.data()));
-            }
-        } catch (Exception ex) {
-            log.debug("No downloadable resume attached for {} ({}): {}", email, jobPrefix, ex.getMessage());
-        }
+        // Only transfer the resume attached to this job application, never another job's latest resume.
+        resumeService.getResumeForJobApplication(email, jobPrefix)
+                .filter(resume -> resume.data().length <= MAX_RESUME_SYNC_BYTES)
+                .ifPresent(resume -> {
+                    payload.put("resumeName", resume.fileName());
+                    payload.put("resumeContentType", resume.contentType());
+                    payload.put("resumeBase64", Base64.getEncoder().encodeToString(resume.data()));
+                });
     }
 
-    private List<String> filterScheduleReferences(Long scheduleId, String stored) {
+    static List<String> filterScheduleReferences(Long scheduleId, String stored) {
         if (stored == null || stored.isBlank()) {
             return List.of();
         }
@@ -656,9 +747,12 @@ public class StrengthOutIntegrationService {
                 .toList();
         String ownFolder = "/interview-" + scheduleId + "/";
         List<String> scoped = listed.stream()
-                .filter(ref -> ("/" + ref).contains(ownFolder) || ref.startsWith("http://") || ref.startsWith("https://"))
+                .filter(ref -> ("/" + ref).contains(ownFolder))
                 .toList();
-        return scoped.isEmpty() ? listed : scoped;
+        if (scoped.size() != listed.size()) {
+            log.warn("Ignored {} recording reference(s) not scoped to interview {}", listed.size() - scoped.size(), scheduleId);
+        }
+        return scoped;
     }
 
     private VoiceEvaluationResult parseEvaluation(String json) {

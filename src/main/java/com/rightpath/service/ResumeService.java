@@ -1,6 +1,7 @@
 package com.rightpath.service;
 
 import java.io.IOException;
+import java.util.Optional;
 
 import org.springframework.web.multipart.MultipartFile;
 
@@ -65,6 +66,12 @@ public interface ResumeService {
      * @param jobPrefix the job the application was made to; blank means no particular job
      */
     ResumeDownload getResumeForDownload(String email, String jobPrefix);
+
+    /**
+     * Returns only the resume attached to this candidate's application for the specified job.
+     * Does not fall back to another application or a candidate-wide profile resume.
+     */
+    Optional<ResumeDownload> getResumeForJobApplication(String email, String jobPrefix);
 
     /**
      * Extracts plain text content from a resume's binary data.
