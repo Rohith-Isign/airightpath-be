@@ -47,6 +47,35 @@ jobs:
           ./mvnw -B clean package -DskipTests
           test -f target/rightpath.jar
 
+      - name: Debug GitHub OIDC claims
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TOKEN=$(curl -fsS \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
+            | jq -r '.value')
+
+          PAYLOAD=$(echo "$TOKEN" | cut -d '.' -f2)
+
+          CLAIMS=$(python3 -c '
+          import base64, json, sys
+          payload = sys.argv[1]
+          payload += "=" * (-len(payload) % 4)
+          data = json.loads(base64.urlsafe_b64decode(payload))
+          print(json.dumps({
+              "sub": data.get("sub"),
+              "aud": data.get("aud"),
+              "repository": data.get("repository"),
+              "ref": data.get("ref"),
+              "environment": data.get("environment"),
+              "job_workflow_ref": data.get("job_workflow_ref")
+          }, indent=2))
+          ' "$PAYLOAD")
+
+          echo "$CLAIMS"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
