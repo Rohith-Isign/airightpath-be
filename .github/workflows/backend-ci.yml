@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: backend-staging-ci
@@ -21,7 +22,6 @@ jobs:
     name: Spring Boot Build and Test
     runs-on: ubuntu-latest
 
-    # Each CI job gets a fresh database; never use the developer or staging database.
     services:
       mysql:
         image: mysql:8.0
@@ -67,3 +67,14 @@ jobs:
           name: rightpath-backend-staging
           path: target/*.jar
           if-no-files-found: error
+
+  deploy:
+    name: Deploy Backend to Staging
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    uses: ./.github/workflows/backend-staging-cd.yml
+    with:
+      commit_sha: ${{ github.sha }}
+    permissions:
+      contents: read
+      id-token: write
