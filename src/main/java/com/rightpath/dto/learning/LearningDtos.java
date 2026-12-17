@@ -341,6 +341,9 @@ public final class LearningDtos {
     public record DashboardView(
             EntitlementView access,
             List<LearningJob> jobs,
+            // Jobs the candidate has scored results for that are not released to them yet.
+            // A count only: which levels, and what they scored, stays withheld.
+            int jobsAwaitingRelease,
             int topicsTotal,
             int topicsCompleted,
             int topicsInProgress,
