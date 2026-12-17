@@ -171,6 +171,7 @@ aws:
       interview: interview
       exam: exam
       proctoring: proctoring
+      showcase: showcase
 
 management:
   endpoints:

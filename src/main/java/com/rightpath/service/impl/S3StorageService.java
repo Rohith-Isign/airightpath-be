@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListPartsRequest;
@@ -121,6 +122,8 @@ public class S3StorageService implements StorageService {
         String lower = key == null ? "" : key.toLowerCase();
         if (lower.endsWith(".webm")) return "video/webm";
         if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
         if (lower.endsWith(".ogg")) return "video/ogg";
         if (lower.endsWith(".mp3")) return "audio/mpeg";
         if (lower.endsWith(".wav")) return "audio/wav";
@@ -377,6 +380,19 @@ public class S3StorageService implements StorageService {
                 return false;
             }
             throw new StorageException("Failed to check file existence in S3 [bucket=" + bucketName + ", key=" + prefix + "/" + fileName + "]", e);
+        }
+    }
+
+    @Override
+    public void deleteObject(String storedReference) {
+        String key = keyOf(storedReference);
+        try {
+            s3Client.deleteObject(DeleteObjectRequest.builder()
+                    .bucket(bucketName)
+                    .key(key)
+                    .build());
+        } catch (S3Exception e) {
+            throw new StorageException("Failed to delete object from S3 [bucket=" + bucketName + ", key=" + key + "]", e);
         }
     }
 

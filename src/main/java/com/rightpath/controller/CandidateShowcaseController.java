@@ -1,9 +1,11 @@
 package com.rightpath.controller;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -57,10 +59,7 @@ public class CandidateShowcaseController {
 
 	@GetMapping("/me/video")
 	public ResponseEntity<Resource> getMyVideo(Authentication auth) {
-		VideoStreamPayload payload = showcaseService.getProtectedVideoResource(auth.getName());
-		return ResponseEntity.ok()
-				.contentType(MediaType.parseMediaType(payload.contentType()))
-				.body(payload.resource());
+		return videoResponse(showcaseService.getProtectedVideoResource(auth.getName()));
 	}
 
 	@GetMapping("/admin/users/{email}")
@@ -99,10 +98,7 @@ public class CandidateShowcaseController {
 	@GetMapping("/admin/users/{email}/video")
 	@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
 	public ResponseEntity<Resource> getVideoForAdmin(@PathVariable String email) {
-		VideoStreamPayload payload = showcaseService.getProtectedVideoResource(email);
-		return ResponseEntity.ok()
-				.contentType(MediaType.parseMediaType(payload.contentType()))
-				.body(payload.resource());
+		return videoResponse(showcaseService.getProtectedVideoResource(email));
 	}
 
 	@GetMapping("/public")
@@ -117,7 +113,15 @@ public class CandidateShowcaseController {
 
 	@GetMapping("/public/{slug}/video")
 	public ResponseEntity<Resource> getPublicVideo(@PathVariable String slug) {
-		VideoStreamPayload payload = showcaseService.getPublicVideoResource(slug);
+		return videoResponse(showcaseService.getPublicVideoResource(slug));
+	}
+
+	private ResponseEntity<Resource> videoResponse(VideoStreamPayload payload) {
+		if (payload.presignedUrl() != null) {
+			return ResponseEntity.status(HttpStatus.FOUND)
+					.location(URI.create(payload.presignedUrl()))
+					.build();
+		}
 		return ResponseEntity.ok()
 				.contentType(MediaType.parseMediaType(payload.contentType()))
 				.body(payload.resource());
