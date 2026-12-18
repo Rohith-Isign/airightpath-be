@@ -145,6 +145,19 @@ public class CandidateShowcaseService {
 		return toDto(showcaseRepository.save(profile), user);
 	}
 
+	@Transactional
+	public ShowcaseProfileDto deleteIntroVideo(String targetEmail) {
+		Users user = requireUser(targetEmail);
+		CandidateShowcaseProfile profile = showcaseRepository.findByCandidateEmailIgnoreCase(user.getEmail())
+				.orElseGet(() -> createDefaultProfile(user));
+		String previousVideoPath = profile.getVideoFilePath();
+		profile.setVideoFilePath(null);
+		profile.setVideoContentType(null);
+		CandidateShowcaseProfile saved = showcaseRepository.save(profile);
+		deleteExistingVideoIfPresent(previousVideoPath);
+		return toDto(saved, user);
+	}
+
 	@Transactional(readOnly = true)
 	public List<ShowcaseProfileDto> listPublicProfiles() {
 		return showcaseRepository.findAllByIsPublicTrueOrderByPublishedAtDesc()
