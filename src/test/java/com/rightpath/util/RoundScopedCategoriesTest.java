@@ -135,4 +135,13 @@ class RoundScopedCategoriesTest {
             assertThat(total).as("weights for %s", round).isEqualTo(100);
         }
     }
+    @Test
+    void oneSharedListSuppliesEveryRoundIncludingZeroWeights() {
+        var shared = List.of(category("Java", 100), category("SQL", 0));
+        when(repository.findAllByJobPrefixAndRoundIsNull(JOB)).thenReturn(shared);
+        for (var round : InterviewRound.values()) {
+            assertThat(formatter.getCategories(JOB, round)).isEqualTo(shared);
+            assertThat(formatter.hasConfiguredCategories(JOB, round)).isTrue();
+        }
+    }
 }

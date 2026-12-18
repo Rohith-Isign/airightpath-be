@@ -378,7 +378,7 @@ public class InterviewEvaluationService {
         // Measured against everything the interview should have covered, not only what it reached.
         applyScope(result);
         if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L4_MANAGERIAL
-                && categoryFormatter.hasRoundCategories(schedule.getJobPrefix(), schedule.getEffectiveRound())) {
+                && categoryFormatter.hasConfiguredCategories(schedule.getJobPrefix(), schedule.getEffectiveRound())) {
             applyWeightedCategoryFit(result, categoryFormatter.getCategories(schedule.getJobPrefix(), schedule.getEffectiveRound()));
         }
         if (result.getScopeScore() != null) {
@@ -1496,7 +1496,7 @@ public class InterviewEvaluationService {
         if (required.isEmpty()) return Map.of();
         Map<String, Double> weights = new java.util.HashMap<>();
         for (var category : categoryFormatter.getCategories(schedule.getJobPrefix(), schedule.getEffectiveRound())) {
-            if (category.getCategoryName() != null && Double.isFinite(category.getWeight()) && category.getWeight() > 0) {
+            if (category.getCategoryName() != null && Double.isFinite(category.getWeight()) && category.getWeight() >= 0) {
                 weights.put(category.getCategoryName().trim().toLowerCase(java.util.Locale.ROOT), category.getWeight());
             }
         }
@@ -1505,7 +1505,7 @@ public class InterviewEvaluationService {
         if (required.stream().anyMatch(skill -> !weights.containsKey(skill.trim().toLowerCase(java.util.Locale.ROOT)))) {
             return Map.of();
         }
-        return weights;
+        return weights.values().stream().mapToDouble(Double::doubleValue).sum() > 0 ? weights : Map.of();
     }
 
     static boolean applyJdSkillScores(VoiceEvaluationResult result, List<String> required,
@@ -1545,14 +1545,14 @@ public class InterviewEvaluationService {
                 score.setHighestLevel("NONE");
                 score.setFeedback("Not covered: the job needs this skill and no question tested it, so it counts 0.");
                 untested.add(skill);
-                notShown.add(skill);
+                if (weight > 0) notShown.add(skill);
             } else {
                 earned += average * weight;
                 testedWeight += weight;
                 String line = skill + " (" + Math.round(average * 10) + "%)";
                 (average >= 6 ? strong : weak).add(line);
                 if (average == 0) {
-                    notShown.add(skill);
+                    if (weight > 0) notShown.add(skill);
                 }
             }
             skills.add(score);

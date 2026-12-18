@@ -100,4 +100,14 @@ class JdSkillScoreTest {
         assertEquals(0.8, result.getCoverage());
         assertEquals(2, result.getCategoryScores().size());
     }
+    @Test
+    void zeroWeightSkillDoesNotChangeFitOrFailTheCandidate() {
+        var result = VoiceEvaluationResult.builder().recommendation("HIRE").build();
+        InterviewEvaluationService.applyJdSkillScores(result, List.of("java", "sql"),
+                Map.of("java", 8.0), Map.of(), 60, Map.of("java", 100.0, "sql", 0.0));
+        assertEquals(80.0, result.getScopeScore());
+        assertEquals(1.0, result.getCoverage());
+        assertTrue(result.getMeetsPassMark());
+        assertTrue(result.getMissingCoreSkills().isEmpty());
+    }
 }

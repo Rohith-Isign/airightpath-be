@@ -88,9 +88,11 @@ public class EvaluationCategoryFormatter {
      * anything, and merging a round's three categories into the job's seven
      * would produce a set that sums to neither.</p>
      */
-    public boolean hasRoundCategories(String jobPrefix, InterviewRound round) {
+    public boolean hasConfiguredCategories(String jobPrefix, InterviewRound round) {
         List<EvaluationCategory> categories = evaluationCategoryRepository.findAllByJobPrefixAndRound(jobPrefix, round);
-        return categories != null && !categories.isEmpty();
+        if (categories != null && !categories.isEmpty()) return true;
+        List<EvaluationCategory> shared = evaluationCategoryRepository.findAllByJobPrefixAndRoundIsNull(jobPrefix);
+        return shared != null && !shared.isEmpty();
     }
 
     public List<EvaluationCategory> getCategories(String jobPrefix, InterviewRound round) {
