@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
@@ -13,8 +12,6 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.FileSystemResource;
-import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,7 +35,6 @@ import com.rightpath.repository.UsersRepository;
 @Service
 public class CandidateShowcaseService {
 
-	private static final Duration VIDEO_PRESIGNED_URL_TTL = Duration.ofMinutes(15);
 	private static final Path VIDEO_STORAGE_ROOT = Paths.get("uploads", "showcase-videos").toAbsolutePath().normalize();
 	private static final Set<String> ALLOWED_VIDEO_TYPES = Set.of(
 			"video/mp4",
@@ -193,18 +189,39 @@ public class CandidateShowcaseService {
 			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video not uploaded.");
 		}
 		String contentType = profile.getVideoContentType() != null ? profile.getVideoContentType() : "video/mp4";
-		if (storedPath.startsWith("s3://")) {
-			if (storageService.objectSize(storedPath).isEmpty()) {
-				throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video file not found.");
-			}
-			String presignedUrl = storageService.presignedUrl(storedPath, VIDEO_PRESIGNED_URL_TTL);
-			return new VideoStreamPayload(null, contentType, presignedUrl);
-		}
-		Path path = Paths.get(storedPath).toAbsolutePath().normalize();
-		if (!path.startsWith(VIDEO_STORAGE_ROOT) || !Files.exists(path)) {
-			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video file not found.");
-		}
-		return new VideoStreamPayload(new FileSystemResource(path), contentType, null);
+        if (!ALLOWED_VIDEO_TYPES.contains(contentType)) contentType = "video/mp4";
+        if (storedPath.startsWith("s3://")) {
+            long size;
+            try {
+                size = storageService.objectSize(storedPath).orElse(0L);
+            } catch (RuntimeException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Video storage unavailable.");
+            }
+            if (size <= 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video file not found.");
+            return new VideoStreamPayload(size, contentType,
+                    (start, end) -> storageService.openRange(storedPath, start, end));
+        }
+        Path path = Paths.get(storedPath).toAbsolutePath().normalize();
+        try {
+            if (!path.startsWith(VIDEO_STORAGE_ROOT) || !Files.isRegularFile(path)
+                    || !path.toRealPath().startsWith(VIDEO_STORAGE_ROOT.toRealPath())) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video file not found.");
+            }
+            long size = Files.size(path);
+            if (size <= 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video file not found.");
+            return new VideoStreamPayload(size, contentType, (start, end) -> {
+                var channel = Files.newByteChannel(path);
+                try {
+                    channel.position(start);
+                    return java.nio.channels.Channels.newInputStream(channel);
+                } catch (IOException ex) {
+                    channel.close();
+                    throw ex;
+                }
+            });
+        } catch (IOException ex) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Intro video file not found.");
+        }
 	}
 
 	private CandidateShowcaseProfile requirePublicProfile(String slug) {
@@ -337,5 +354,10 @@ public class CandidateShowcaseService {
 				profile.getUpdatedAt());
 	}
 
-	public record VideoStreamPayload(Resource resource, String contentType, String presignedUrl) {}
+	@FunctionalInterface
+    public interface VideoRangeSource {
+        java.io.InputStream open(long start, long end) throws IOException;
+    }
+
+    public record VideoStreamPayload(long size, String contentType, VideoRangeSource source) {}
 }

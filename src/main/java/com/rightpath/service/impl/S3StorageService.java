@@ -62,6 +62,14 @@ public class S3StorageService implements StorageService {
     }
 
     @Override
+    public java.io.InputStream openRange(String storedReference, long start, long end) {
+        if (start < 0 || end < start) throw new IllegalArgumentException("Invalid byte range");
+        return s3Client.getObject(GetObjectRequest.builder()
+                .bucket(bucketName).key(keyOf(storedReference))
+                .range("bytes=" + start + "-" + end).build());
+    }
+
+    @Override
     public String presignedUrl(String storedReference, java.time.Duration ttl) {
         String key = keyOf(storedReference);
         // The response headers are overridden on the request rather than read

@@ -1,10 +1,14 @@
 package com.rightpath.controller;
 
-import java.net.URI;
+import java.io.IOException;
+import java.io.InputStream;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
 import java.util.Map;
 
-import org.springframework.core.io.Resource;
+import org.springframework.http.HttpRange;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -58,8 +62,8 @@ public class CandidateShowcaseController {
 	}
 
 	@GetMapping("/me/video")
-	public ResponseEntity<Resource> getMyVideo(Authentication auth) {
-		return videoResponse(showcaseService.getProtectedVideoResource(auth.getName()));
+	public void getMyVideo(Authentication auth, HttpServletRequest request, HttpServletResponse response) throws IOException {
+		videoResponse(showcaseService.getProtectedVideoResource(auth.getName()), request, response);
 	}
 
 	@GetMapping("/admin/users/{email}")
@@ -97,8 +101,8 @@ public class CandidateShowcaseController {
 
 	@GetMapping("/admin/users/{email}/video")
 	@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
-	public ResponseEntity<Resource> getVideoForAdmin(@PathVariable String email) {
-		return videoResponse(showcaseService.getProtectedVideoResource(email));
+	public void getVideoForAdmin(@PathVariable String email, HttpServletRequest request, HttpServletResponse response) throws IOException {
+		videoResponse(showcaseService.getProtectedVideoResource(email), request, response);
 	}
 
 	@GetMapping("/public")
@@ -112,20 +116,57 @@ public class CandidateShowcaseController {
 	}
 
 	@GetMapping("/public/{slug}/video")
-	public ResponseEntity<Resource> getPublicVideo(@PathVariable String slug) {
-		return videoResponse(showcaseService.getPublicVideoResource(slug));
+	public void getPublicVideo(@PathVariable String slug, HttpServletRequest request, HttpServletResponse response) throws IOException {
+		videoResponse(showcaseService.getPublicVideoResource(slug), request, response);
 	}
 
-	private ResponseEntity<Resource> videoResponse(VideoStreamPayload payload) {
-		if (payload.presignedUrl() != null) {
-			return ResponseEntity.status(HttpStatus.FOUND)
-					.location(URI.create(payload.presignedUrl()))
-					.build();
-		}
-		return ResponseEntity.ok()
-				.contentType(MediaType.parseMediaType(payload.contentType()))
-				.body(payload.resource());
-	}
+    private void videoResponse(VideoStreamPayload payload, HttpServletRequest request,
+            HttpServletResponse response) throws IOException {
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Accept-Ranges", "bytes");
+        long start = 0;
+        long end = payload.size() - 1;
+        String rangeHeader = request.getHeader("Range");
+        boolean partial = rangeHeader != null && request.getHeader("If-Range") == null;
+        if (partial) {
+            try {
+                var ranges = HttpRange.parseRanges(rangeHeader);
+                // Video players use single ranges. Reject multipart requests to bound work.
+                if (ranges.size() != 1) throw new IllegalArgumentException();
+                start = ranges.getFirst().getRangeStart(payload.size());
+                end = ranges.getFirst().getRangeEnd(payload.size());
+                if (start < 0 || start > end || start >= payload.size()) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException ex) {
+                response.setStatus(416);
+                response.setHeader("Content-Range", "bytes */" + payload.size());
+                return;
+            }
+        }
+        // Open before committing headers, so upstream failures remain generic HTTP errors.
+        InputStream stream;
+        try {
+            stream = payload.source().open(start, end);
+        } catch (IOException | RuntimeException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Video storage unavailable.");
+        }
+        try (stream) {
+            response.setStatus(partial ? 206 : 200);
+            response.setContentType(payload.contentType());
+            response.setHeader("Content-Disposition", "inline");
+            response.setContentLengthLong(end - start + 1);
+            if (partial) response.setHeader("Content-Range", "bytes " + start + "-" + end + "/" + payload.size());
+            byte[] buffer = new byte[64 * 1024];
+            long remaining = end - start + 1;
+            var output = response.getOutputStream();
+            while (remaining > 0) {
+                int count = stream.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (count < 0) throw new IOException("Video stream ended early");
+                output.write(buffer, 0, count);
+                remaining -= count;
+            }
+        }
+    }
 
 	@GetMapping("/public/{slug}/photo")
 	public ResponseEntity<byte[]> getPublicPhoto(@PathVariable String slug) {

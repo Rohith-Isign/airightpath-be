@@ -4,6 +4,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 public interface StorageService {
 
+    /** Opens an inclusive byte range. The caller must close the stream. */
+    java.io.InputStream openRange(String storedReference, long start, long end);
+
 	String uploadFile(String containerName, String fileName, MultipartFile file);
 
 	byte[] downloadFile(String containerName, String fileName);
