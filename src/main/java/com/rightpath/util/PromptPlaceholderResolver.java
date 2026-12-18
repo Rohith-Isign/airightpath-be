@@ -75,10 +75,14 @@ public class PromptPlaceholderResolver {
                                                     String interviewerName, InterviewRound round) {
         String resolved = resolveJobPlaceholders(template, jobPrefix);
         String safeName = safe(interviewerName);
+        String categories = categoryFormatter.buildStartPromptCategorySection(jobPrefix, round);
+        if (!resolved.contains("{{categories}}")) {
+            resolved += System.lineSeparator() + categories;
+        }
         resolved = resolved
                 .replace("{{email}}", safe(email))
                 .replace("{{interviewerName}}", safeName)
-                .replace("{{categories}}", categoryFormatter.buildStartPromptCategorySection(jobPrefix, round));
+                .replace("{{categories}}", categories);
         // Only looked up when the prompt asks for it: reading and parsing a résumé is not free, and most prompts
         // written before this token existed never mention it.
         if (resolved.contains("{{resumeSummary}}")) {

@@ -79,6 +79,8 @@ public class VoiceEvaluationResult {
     @AllArgsConstructor
     public static class SkillScore {
         private String skill;
+        /** Percentage of the final job-skill score; absent on older results. */
+        private Double weight;
         /** The scoring category it counts towards, as configured for the job. */
         private String category;
         /** Whether the resume, projects or introduction showed it. */

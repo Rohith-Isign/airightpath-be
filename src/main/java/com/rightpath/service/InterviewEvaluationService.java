@@ -377,6 +377,10 @@ public class InterviewEvaluationService {
 
         // Measured against everything the interview should have covered, not only what it reached.
         applyScope(result);
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L4_MANAGERIAL
+                && categoryFormatter.hasRoundCategories(schedule.getJobPrefix(), schedule.getEffectiveRound())) {
+            applyWeightedCategoryFit(result, categoryFormatter.getCategories(schedule.getJobPrefix(), schedule.getEffectiveRound()));
+        }
         if (result.getScopeScore() != null) {
             log.info("Schedule {}: {} of the expected scope earned ({} concepts)", scheduleId,
                     result.getScopeScore(), result.getExpectedConcepts().size());
@@ -407,7 +411,7 @@ public class InterviewEvaluationService {
         String graderSaid = result.getRecommendation();
         if (levelProgression != null && applyJdSkillScores(result, required,
                 levelProgression.averageRatings(entries, required),
-                levelProgression.questionNumbersBySkill(entries, required), scopePassMark)) {
+                levelProgression.questionNumbersBySkill(entries, required), scopePassMark, skillWeights(schedule, required))) {
             graderSaid = result.getRecommendation();
         } else {
             decide(result, scopePassMark, required);
@@ -884,6 +888,26 @@ public class InterviewEvaluationService {
      * the whole job; the mean over what was asked stays as the assessed score. Too short a list (under 3) is not a
      * scope, and the weighted area score stands.
      */
+    static void applyWeightedCategoryFit(VoiceEvaluationResult result,
+            List<com.rightpath.entity.EvaluationCategory> configured) {
+        // Keep every configured area in the denominator, including omitted or untested ones.
+        List<VoiceEvaluationResult.CategoryScore> original = result.getCategoryScores() == null
+                ? List.of() : result.getCategoryScores();
+        List<VoiceEvaluationResult.CategoryScore> scores = new ArrayList<>();
+        for (var category : configured) {
+            var score = original.stream()
+                    .filter(item -> item.getCategory() != null
+                            && item.getCategory().trim().equalsIgnoreCase(category.getCategoryName().trim()))
+                    .findFirst().orElseGet(() -> VoiceEvaluationResult.CategoryScore.builder()
+                            .category(category.getCategoryName()).score(0).questionNumbers(List.of()).build());
+            scores.add(score);
+        }
+        result.setCategoryScores(scores);
+        result.setScoreBasis("WEIGHTED_CATEGORIES");
+        EvaluationScoreReconciler.reconcile(result, configured);
+        result.setScopeScore(Math.round(result.getOverallScore() * 100.0) / 10.0);
+    }
+
     static void applyScope(VoiceEvaluationResult result) {
         List<VoiceEvaluationResult.Concept> concepts = result.getExpectedConcepts();
         if (concepts == null || concepts.size() < 3) {
@@ -1321,7 +1345,7 @@ public class InterviewEvaluationService {
                 : levelProgression.averageRatings(depthEntries, required);
         if (!applyJdSkillScores(result, required, averages,
                 levelProgression == null ? Map.of() : levelProgression.questionNumbersBySkill(depthEntries, required),
-                scopePassMark)) {
+                scopePassMark, skillWeights(schedule, required))) {
             result.setOverallScore(0);
             result.setScopeScore(null);
             result.setAssessedScore(null);
@@ -1462,14 +1486,34 @@ public class InterviewEvaluationService {
     }
 
     /**
-     * Scores a technical interview against the job: every required skill counts equally, each as the average rating
+     * Scores a technical interview against the job: configured skill weights apply when supplied, otherwise skills count equally, each as the average rating
      * its own questions were given, and a required skill never asked about counts nothing. Worked out only from the
      * job's skills and the saved ratings, so grading the same interview again gives the same score.
      *
      * @return false, changing nothing, when the job lists no skills or no question was recorded against a skill
      */
+    private Map<String, Double> skillWeights(CandidateInterviewSchedule schedule, List<String> required) {
+        if (required.isEmpty()) return Map.of();
+        Map<String, Double> weights = new java.util.HashMap<>();
+        for (var category : categoryFormatter.getCategories(schedule.getJobPrefix(), schedule.getEffectiveRound())) {
+            if (category.getCategoryName() != null && Double.isFinite(category.getWeight()) && category.getWeight() > 0) {
+                weights.put(category.getCategoryName().trim().toLowerCase(java.util.Locale.ROOT), category.getWeight());
+            }
+        }
+        // Broad legacy categories (e.g. Technical Skills) are not individual skill weights.
+        // Apply explicit weights only when every required skill has a configured weight.
+        if (required.stream().anyMatch(skill -> !weights.containsKey(skill.trim().toLowerCase(java.util.Locale.ROOT)))) {
+            return Map.of();
+        }
+        return weights;
+    }
+
     static boolean applyJdSkillScores(VoiceEvaluationResult result, List<String> required,
             Map<String, Double> averages, Map<String, List<Integer>> questions, double passMark) {
+        return applyJdSkillScores(result, required, averages, questions, passMark, Map.of());
+    }
+    static boolean applyJdSkillScores(VoiceEvaluationResult result, List<String> required,
+            Map<String, Double> averages, Map<String, List<Integer>> questions, double passMark, Map<String, Double> weights) {
         if (required == null || required.isEmpty() || averages == null || averages.isEmpty()) {
             return false;
         }
@@ -1483,12 +1527,17 @@ public class InterviewEvaluationService {
         List<String> untested = new ArrayList<>();
         List<String> notShown = new ArrayList<>();
         double earned = 0;
+        double totalWeight = 0;
+        double testedWeight = 0;
         for (String skill : required) {
+            double weight = weights.getOrDefault(skill.trim().toLowerCase(java.util.Locale.ROOT), 1.0);
+            totalWeight += weight;
             Double average = averages.get(skill);
             VoiceEvaluationResult.SkillScore score = graded.get(skill);
             if (score == null) {
                 score = VoiceEvaluationResult.SkillScore.builder().skill(skill).highestLevel("NONE").build();
             }
+            score.setWeight(weight);
             score.setAssessed(average != null);
             score.setScore(average == null ? 0 : Math.round(average * 10.0) / 10.0);
             score.setQuestionNumbers(questions.getOrDefault(skill, List.of()));
@@ -1498,7 +1547,8 @@ public class InterviewEvaluationService {
                 untested.add(skill);
                 notShown.add(skill);
             } else {
-                earned += average;
+                earned += average * weight;
+                testedWeight += weight;
                 String line = skill + " (" + Math.round(average * 10) + "%)";
                 (average >= 6 ? strong : weak).add(line);
                 if (average == 0) {
@@ -1507,16 +1557,17 @@ public class InterviewEvaluationService {
             }
             skills.add(score);
         }
-        int tested = required.size() - untested.size();
-        double fit = Math.round(earned / required.size() * 100.0) / 10.0; // out of 100
+
+        double fit = Math.round(earned / totalWeight * 100.0) / 10.0; // out of 100
         boolean meets = fit >= passMark && notShown.isEmpty();
 
+        for (var skill : skills) skill.setWeight(skill.getWeight() / totalWeight * 100.0);
         result.setScoreBasis("JD_SKILLS");
         result.setSkillScores(skills);
         result.setScopeScore(fit);
         result.setOverallScore(Math.round(fit) / 10.0);
-        result.setAssessedScore(tested == 0 ? 0 : Math.round(earned / tested * 10.0) / 10.0);
-        result.setCoverage(Math.round((double) tested / required.size() * 1000.0) / 1000.0);
+        result.setAssessedScore(testedWeight == 0 ? 0 : Math.round(earned / testedWeight * 10.0) / 10.0);
+        result.setCoverage(Math.round(testedWeight / totalWeight * 1000.0) / 1000.0);
         result.setNotCovered(untested.stream()
                 .map(skill -> skill + ": required by the job, not tested in this interview")
                 .toList());
