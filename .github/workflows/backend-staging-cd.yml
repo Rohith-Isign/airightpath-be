@@ -2,6 +2,13 @@
 name: RightPath Backend Staging CD
 
 on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Exact commit SHA that passed CI
+        required: true
+        type: string
+
   workflow_call:
     inputs:
       commit_sha:
