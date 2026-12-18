@@ -14,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -66,6 +67,11 @@ public class CandidateShowcaseController {
 		videoResponse(showcaseService.getProtectedVideoResource(auth.getName()), request, response);
 	}
 
+	@DeleteMapping("/me/video")
+	public ResponseEntity<ShowcaseProfileDto> deleteMyVideo(Authentication auth) {
+		return ResponseEntity.ok(showcaseService.deleteIntroVideo(auth.getName()));
+	}
+
 	@GetMapping("/admin/users/{email}")
 	@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
 	public ResponseEntity<ShowcaseProfileDto> getShowcaseForAdmin(@PathVariable String email) {
@@ -103,6 +109,12 @@ public class CandidateShowcaseController {
 	@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
 	public void getVideoForAdmin(@PathVariable String email, HttpServletRequest request, HttpServletResponse response) throws IOException {
 		videoResponse(showcaseService.getProtectedVideoResource(email), request, response);
+	}
+
+	@DeleteMapping("/admin/users/{email}/video")
+	@PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
+	public ResponseEntity<ShowcaseProfileDto> deleteVideoByAdmin(@PathVariable String email) {
+		return ResponseEntity.ok(showcaseService.deleteIntroVideo(email));
 	}
 
 	@GetMapping("/public")

@@ -3,6 +3,8 @@ package com.rightpath.dto;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -29,6 +31,7 @@ public class ShowcaseProfileDto {
 	private boolean hasPhoto;
 	private String videoUrl;
 	private String photoUrl;
+	@JsonProperty("isPublic")
 	private boolean isPublic;
 	private String publishedBy;
 	private LocalDateTime publishedAt;
