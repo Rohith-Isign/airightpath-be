@@ -43,8 +43,7 @@ jobs:
 
       - name: Build Spring Boot JAR
         run: |
-          chmod +x ./mvnw
-          ./mvnw -B clean package -DskipTests
+          mvn -B clean package -DskipTests
           test -f target/rightpath.jar
 
       - name: Debug GitHub OIDC claims
