@@ -1,8 +1,12 @@
 package com.rightpath.controller;
 
+import java.io.IOException;
 import java.util.List;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.rightpath.dto.learning.LearningDtos.AssistantChatRequest;
 import com.rightpath.dto.learning.LearningDtos.ChatMessageView;
@@ -26,6 +31,8 @@ import com.rightpath.dto.learning.LearningDtos.GeneratePlanRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowEndRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowRespondRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowStartRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowTtsRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowTtsResponse;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
 import com.rightpath.dto.learning.LearningDtos.LessonView;
 import com.rightpath.dto.learning.LearningDtos.NoteRequest;
@@ -41,6 +48,10 @@ import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerateRequest;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerated;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentSubmitRequest;
 import com.rightpath.dto.learning.LearningDtos.SkillGapReport;
+import com.rightpath.dto.learning.LearningDtos.SpeakProfessorRequest;
+import com.rightpath.dto.learning.LearningDtos.SpeakProfessorResponse;
+import com.rightpath.dto.learning.LearningDtos.SpeakTranscribeChunkResponse;
+import com.rightpath.dto.learning.LearningDtos.SpeakTurn;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestCreate;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
 import com.rightpath.dto.learning.LearningDtos.TestSubmitRequest;
@@ -48,6 +59,9 @@ import com.rightpath.dto.learning.LearningDtos.TopicStatusRequest;
 import com.rightpath.dto.learning.LearningDtos.TopicTestStartRequest;
 import com.rightpath.dto.learning.LearningDtos.TopicTestView;
 import com.rightpath.dto.learning.LearningDtos.TopicView;
+import com.rightpath.enums.LearningTier;
+import com.rightpath.service.OpenAiStreamingService;
+import com.rightpath.service.TextToSpeechService;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.LearnTutorService;
 import com.rightpath.service.learning.LearningDashboardService;
@@ -57,6 +71,7 @@ import com.rightpath.service.learning.LearningTestService;
 import com.rightpath.service.learning.ProfessorService;
 import com.rightpath.service.learning.SkillGapAnalyzer;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.servlet.http.HttpServletResponse;
@@ -76,6 +91,9 @@ import jakarta.validation.Valid;
 @PreAuthorize("hasAuthority('LEARNING_USE')")
 public class LearningController {
 
+    private static final Logger log = LoggerFactory.getLogger(LearningController.class);
+    private static final long MAX_SPEAK_VOICE_BYTES = 10L * 1024 * 1024;
+
     private final LearningEntitlementService entitlements;
     private final SkillGapAnalyzer analyzer;
     private final LearningPlanService plans;
@@ -84,11 +102,15 @@ public class LearningController {
     private final CareerService career;
     private final LearningDashboardService dashboard;
     private final LearningTestService tests;
+    private final OpenAiStreamingService openAiStreamingService;
+    private final TextToSpeechService textToSpeechService;
     private final ObjectMapper mapper;
 
     public LearningController(LearningEntitlementService entitlements, SkillGapAnalyzer analyzer,
             LearningPlanService plans, LearnTutorService tutor, ProfessorService professor, CareerService career,
-            LearningDashboardService dashboard, LearningTestService tests, ObjectMapper mapper) {
+            LearningDashboardService dashboard, LearningTestService tests,
+            OpenAiStreamingService openAiStreamingService, TextToSpeechService textToSpeechService,
+            ObjectMapper mapper) {
         this.mapper = mapper;
         this.entitlements = entitlements;
         this.analyzer = analyzer;
@@ -98,6 +120,8 @@ public class LearningController {
         this.career = career;
         this.dashboard = dashboard;
         this.tests = tests;
+        this.openAiStreamingService = openAiStreamingService;
+        this.textToSpeechService = textToSpeechService;
     }
 
     // ── FREE: access, dashboard, results evidence, roadmap ────────────────
@@ -307,6 +331,100 @@ public class LearningController {
     @GetMapping("/grow/sessions/{sessionId}")
     public ProfessorSessionView growSession(@PathVariable String sessionId, Authentication auth) {
         return professor.get(auth.getName(), sessionId);
+    }
+
+    /**
+     * Speak with AI voice turn: transcribes candidate mic audio via Whisper STT, gets Prof. Aria's
+     * reply from OpenAI, and returns OpenAI TTS MP3 audio so the avatar speaks the answer back.
+     */
+    @PostMapping(value = "/grow/speak-professor/voice", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public SpeakProfessorResponse speakWithProfessorVoice(
+            @RequestParam("audio") MultipartFile audio,
+            @RequestParam(value = "historyJson", required = false) String historyJson,
+            Authentication auth) throws IOException {
+        String email = auth.getName();
+        entitlements.require(email, LearningTier.GROW);
+        if (audio == null || audio.isEmpty()) {
+            throw new IllegalArgumentException("audio is required");
+        }
+        if (audio.getSize() > MAX_SPEAK_VOICE_BYTES) {
+            throw new IllegalArgumentException("Audio clip must be smaller than 10 MB");
+        }
+
+        String filename = audio.getOriginalFilename();
+        if (filename == null || filename.isBlank()) {
+            filename = "speak-with-ai.webm";
+        }
+
+        var stt = openAiStreamingService.transcribe(audio.getBytes(), filename);
+        String transcript = stt != null && stt.getText() != null ? stt.getText().trim() : "";
+        if (transcript.isBlank()) {
+            log.info("Speak with AI voice clip for {} produced empty transcript", email);
+            return new SpeakProfessorResponse(true, "", "", null);
+        }
+
+        List<SpeakTurn> history = parseSpeakHistory(historyJson);
+        String replyText = professor.speakReply(email, transcript, history);
+        String audioBase64 = textToSpeechService.generateTTSBase64(replyText);
+
+        log.info("Speak with AI voice turn for {}: transcriptChars={}, replyChars={}, hasAudio={}",
+                email, transcript.length(), replyText.length(), audioBase64 != null);
+        return new SpeakProfessorResponse(false, transcript, replyText, audioBase64);
+    }
+
+    /** Transcribes a single self-contained audio chunk into text via OpenAI Whisper. */
+    @PostMapping(value = "/grow/speak-professor/transcribe-chunk", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public SpeakTranscribeChunkResponse transcribeSpeakChunk(
+            @RequestParam("audio") MultipartFile audio,
+            Authentication auth) throws IOException {
+        entitlements.require(auth.getName(), LearningTier.GROW);
+        if (audio == null || audio.isEmpty()) {
+            return new SpeakTranscribeChunkResponse(true, "");
+        }
+        if (audio.getSize() > MAX_SPEAK_VOICE_BYTES) {
+            throw new IllegalArgumentException("Audio chunk must be smaller than 10 MB");
+        }
+        String filename = audio.getOriginalFilename();
+        if (filename == null || filename.isBlank()) {
+            filename = "speak-chunk.webm";
+        }
+        var stt = openAiStreamingService.transcribe(audio.getBytes(), filename);
+        String transcript = stt != null && stt.getText() != null ? stt.getText().trim() : "";
+        return new SpeakTranscribeChunkResponse(transcript.isBlank(), transcript);
+    }
+
+    /** Sends the assembled spoken question text to OpenAI and returns Prof. Aria's reply + TTS MP3 audio. */
+    @PostMapping("/grow/speak-professor/ask")
+    public SpeakProfessorResponse speakWithProfessorAsk(
+            @Valid @RequestBody SpeakProfessorRequest request,
+            Authentication auth) {
+        String email = auth.getName();
+        String question = request.question().trim();
+        String replyText = professor.speakReply(email, question, request.history());
+        String audioBase64 = textToSpeechService.generateTTSBase64(replyText);
+        log.info("Speak with AI ask turn for {}: questionChars={}, replyChars={}, hasAudio={}",
+                email, question.length(), replyText.length(), audioBase64 != null);
+        return new SpeakProfessorResponse(false, question, replyText, audioBase64);
+    }
+
+    /** Generates OpenAI TTS MP3 base64 audio for greeting or replay. */
+    @PostMapping("/grow/tts")
+    public GrowTtsResponse growTts(@Valid @RequestBody GrowTtsRequest request, Authentication auth) {
+        entitlements.require(auth.getName(), LearningTier.GROW);
+        return new GrowTtsResponse(textToSpeechService.generateTTSBase64(request.text()));
+    }
+
+    private List<SpeakTurn> parseSpeakHistory(String historyJson) {
+        if (historyJson == null || historyJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            return mapper.readValue(historyJson, new TypeReference<List<SpeakTurn>>() {
+            });
+        } catch (Exception e) {
+            log.debug("Ignoring malformed speak-with-ai historyJson: {}", e.getMessage());
+            return List.of();
+        }
     }
 
     // ── CAREER: readiness, reassessment, support ──────────────────────────
