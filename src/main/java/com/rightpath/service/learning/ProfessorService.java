@@ -16,6 +16,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rightpath.dto.learning.LearningDtos.ProfessorSessionView;
 import com.rightpath.dto.learning.LearningDtos.ProfessorTurn;
+import com.rightpath.dto.learning.LearningDtos.SpeakTurn;
 import com.rightpath.entity.learning.LearningTopic;
 import com.rightpath.entity.learning.ProfessorSession;
 import com.rightpath.enums.LearningTier;
@@ -233,6 +234,54 @@ public class ProfessorService {
     public ProfessorSessionView get(String email, String sessionId) {
         entitlements.require(email, LearningTier.GROW);
         return toView(ownSession(email, sessionId));
+    }
+
+    /**
+     * Answers a candidate's spoken question directly as Prof. Aria without altering scored sessions.
+     */
+    public String speakReply(String email, String question, List<SpeakTurn> history) {
+        entitlements.require(email, LearningTier.GROW);
+        String trimmedQuestion = question == null ? "" : question.trim();
+        if (trimmedQuestion.isEmpty()) {
+            throw new IllegalArgumentException("Question text is required");
+        }
+
+        StringBuilder conversation = new StringBuilder();
+        if (history != null && !history.isEmpty()) {
+            int start = Math.max(0, history.size() - HISTORY_TURNS);
+            for (SpeakTurn turn : history.subList(start, history.size())) {
+                if (turn == null || turn.content() == null || turn.content().isBlank()) {
+                    continue;
+                }
+                String speaker = "professor".equalsIgnoreCase(turn.role()) ? "Prof. Aria: " : "Candidate: ";
+                conversation.append(speaker)
+                        .append(LearnTutorService.abbreviate(turn.content().trim(), 400))
+                        .append('\n');
+            }
+        }
+
+        String prompt = """
+                You are Prof. Aria, a warm, clear one-to-one AI Professor having a live spoken voice conversation.
+
+                Conversation so far:
+                %s
+                Candidate's latest spoken question or message:
+                %s
+
+                Answer directly, accurately, and naturally as if speaking face-to-face. Give one short concrete example
+                when helpful, keep your reply under 100 words, avoid markdown bullets or formatting that sounds awkward
+                read aloud, and invite their next question briefly.
+                JSON shape: {"reply":"<your spoken response>"}
+                """.formatted(
+                conversation.isEmpty() ? "(first turn)\n" : conversation,
+                LearningAi.candidateInput(trimmedQuestion));
+
+        JsonNode reply = ai.askJson(prompt, TIMEOUT_SECONDS);
+        String answer = LearningAi.text(reply, "reply",
+                "That's a good question. Could you tell me a little more about what you'd like to explore?");
+        log.info("Speak with AI reply generated for {} (questionChars={}, replyChars={})",
+                email, trimmedQuestion.length(), answer.length());
+        return answer;
     }
 
     /** Count and average mastery of finished sessions, for the dashboard. No tier check: read-only stats. */

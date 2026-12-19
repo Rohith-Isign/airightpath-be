@@ -389,6 +389,30 @@ public final class LearningDtos {
     public record GrowEndRequest(@NotBlank String sessionId) {
     }
 
+    public record SpeakTurn(String role, String content) {
+    }
+
+    public record SpeakTranscribeChunkResponse(boolean empty, String transcript) {
+    }
+
+    public record SpeakProfessorRequest(
+            @NotBlank @Size(max = 4000) String question,
+            List<SpeakTurn> history) {
+    }
+
+    public record SpeakProfessorResponse(
+            boolean empty,
+            String transcript,
+            String replyText,
+            String audioBase64) {
+    }
+
+    public record GrowTtsRequest(@NotBlank @Size(max = 4000) String text) {
+    }
+
+    public record GrowTtsResponse(String audioBase64) {
+    }
+
     // ── Career: readiness, reassessment, support ──────────────────────────
 
     public record SkillProgress(String skillName, Integer baselineScore, Integer currentScore, Integer delta) {
