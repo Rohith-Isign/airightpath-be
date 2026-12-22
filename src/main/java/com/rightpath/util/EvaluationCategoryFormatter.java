@@ -95,6 +95,49 @@ public class EvaluationCategoryFormatter {
         return shared != null && !shared.isEmpty();
     }
 
+    /**
+     * The skills an interview is to ask about and score: the job's skill weightage when it has one, else the Skills field.
+     *
+     * <p>The weightage an admin enters when creating a job is stored as evaluation categories, but the interview took
+     * its skills from the Skills field alone. A weighted skill that was spelled differently, or left out of that field,
+     * was never asked about, and the score ignored the weights unless every skill matched exactly.</p>
+     *
+     * <p>The configured categories count as a skill weightage when at least one of them names a skill of the job, which
+     * tells them apart from the broad scoring categories ("Technical Skills", "Communication") that are not skills to
+     * interview on. The weightage then decides the list: skills weighted above 0, heaviest first, under the job's own
+     * spelling where the job has the skill. Otherwise the job's own list is returned unchanged.</p>
+     */
+    public List<String> skillsFor(String jobPrefix, InterviewRound round, List<String> jobSkills) {
+        if (jobSkills == null || jobSkills.isEmpty() || !hasConfiguredCategories(jobPrefix, round)) {
+            return jobSkills;
+        }
+        List<EvaluationCategory> weighted = getCategories(jobPrefix, round).stream()
+                .filter(c -> c.getCategoryName() != null && !c.getCategoryName().isBlank())
+                .filter(c -> Double.isFinite(c.getWeight()) && c.getWeight() > 0)
+                .sorted((a, b) -> Double.compare(b.getWeight(), a.getWeight()))
+                .toList();
+        boolean namesAJobSkill = weighted.stream()
+                .anyMatch(c -> jobSkills.stream().anyMatch(s -> sameSkill(s, c.getCategoryName())));
+        if (!namesAJobSkill) {
+            return jobSkills;
+        }
+        List<String> skills = new java.util.ArrayList<>();
+        for (EvaluationCategory category : weighted) {
+            String name = jobSkills.stream().filter(s -> sameSkill(s, category.getCategoryName())).findFirst()
+                    .orElse(category.getCategoryName().trim());
+            if (skills.stream().noneMatch(s -> sameSkill(s, name))) {
+                skills.add(name);
+            }
+        }
+        return List.copyOf(skills);
+    }
+
+    private static boolean sameSkill(String a, String b) {
+        return a != null && b != null
+                && a.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9+#]", "")
+                        .equals(b.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9+#]", ""));
+    }
+
     public List<EvaluationCategory> getCategories(String jobPrefix, InterviewRound round) {
         InterviewRound effectiveRound = InterviewRound.orDefault(round);
 

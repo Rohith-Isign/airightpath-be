@@ -353,7 +353,7 @@ public class InterviewEvaluationService {
         // The skill report covers the job's skills and nothing else: each under the job's own name, and every one of
         // them present, a skill nobody asked about shown as not assessed rather than missing or scored zero.
         if (schedule.getEffectiveRound().isTechnical()) {
-            List<String> required = requiredSkills(schedule.getJobPrefix());
+            List<String> required = requiredSkills(schedule);
             alignSkillsToJob(result, required);
             if (levelProgression != null) {
                 applyRecordedLevels(result, levelProgression.demonstratedLevels(entries, required));
@@ -372,7 +372,7 @@ public class InterviewEvaluationService {
         markFromRatings(result, entries);
         if (levelProgression != null && schedule.getEffectiveRound().isTechnical()) {
             applyRatedSkillScores(result, levelProgression.averageRatings(entries,
-                    requiredSkills(schedule.getJobPrefix())));
+                    requiredSkills(schedule)));
         }
 
         // Measured against everything the interview should have covered, not only what it reached.
@@ -407,7 +407,7 @@ public class InterviewEvaluationService {
         // scored 62% against the role was failed because the grader said Lean No Hire, and nobody could say what the
         // threshold was. The recommendation is brought into line, and a disagreement is flagged for a person.
         List<String> required = schedule.getEffectiveRound().isTechnical()
-                ? requiredSkills(schedule.getJobPrefix()) : List.of();
+                ? requiredSkills(schedule) : List.of();
         String graderSaid = result.getRecommendation();
         if (levelProgression != null && applyJdSkillScores(result, required,
                 levelProgression.averageRatings(entries, required),
@@ -1253,11 +1253,17 @@ public class InterviewEvaluationService {
     }
 
     /** The job's required skills as it lists them; empty when there are none or they cannot be read. */
-    private List<String> requiredSkills(String jobPrefix) {
+    private List<String> requiredSkills(CandidateInterviewSchedule schedule) {
         try {
-            String skills = placeholderResolver.resolveJobPlaceholders("{{skills}}", jobPrefix);
-            return skills == null || skills.isBlank() || skills.contains("{{") ? List.of()
-                    : com.rightpath.util.SkillMatcher.parseSkills(skills);
+            String skills = placeholderResolver.resolveJobPlaceholders("{{skills}}", schedule.getJobPrefix());
+            if (skills == null || skills.isBlank() || skills.contains("{{")) {
+                return List.of();
+            }
+            List<String> listed = com.rightpath.util.SkillMatcher.parseSkills(skills);
+            // The same list the interview was asked from: the job's skill weightage, when it has one.
+            List<String> weighted = categoryFormatter == null ? null
+                    : categoryFormatter.skillsFor(schedule.getJobPrefix(), schedule.getEffectiveRound(), listed);
+            return weighted == null || weighted.isEmpty() ? listed : weighted;
         } catch (Exception e) {
             return List.of();
         }
@@ -1315,7 +1321,7 @@ public class InterviewEvaluationService {
     boolean validateL3Evidence(CandidateInterviewSchedule schedule, VoiceEvaluationResult result,
             List<VoiceConversationEntry> entries) {
         if (schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) return true;
-        List<String> required = requiredSkills(schedule.getJobPrefix());
+        List<String> required = requiredSkills(schedule);
         alignSkillsToJob(result, required);
         List<VoiceConversationEntry> depthEntries = new ArrayList<>();
         boolean inScope = false;

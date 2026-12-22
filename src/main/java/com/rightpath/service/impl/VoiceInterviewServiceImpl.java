@@ -778,6 +778,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             return;
         }
 
+        // The answer saved below, so a turn that fails before the interviewer replies can take it back.
+        java.util.concurrent.atomic.AtomicReference<Long> savedAnswerId = new java.util.concurrent.atomic.AtomicReference<>();
         // --- Phase 1: Save candidate answer (same as before) ---
         CandidateInterviewSchedule schedule = transactionTemplate.execute(status -> {
             CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId)
@@ -792,7 +794,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         .role(ConversationRole.CANDIDATE)
                         .content("[NO RESPONSE - SKIPPED]")
                         .build();
-                entryRepository.save(candidateEntry);
+                savedAnswerId.set(entryRepository.save(candidateEntry).getId());
             } else {
                 double speechDuration = (request.getWordTimestamps() != null && !request.getWordTimestamps().isEmpty())
                         ? request.getWordTimestamps().get(request.getWordTimestamps().size() - 1).getEnd()
@@ -844,7 +846,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         .codeLanguage(request.getCodeLanguage())
                         .codeOutput(request.getCodeOutput())
                         .build();
-                entryRepository.save(candidateEntry);
+                savedAnswerId.set(entryRepository.save(candidateEntry).getId());
             }
             return s;
         });
@@ -1236,10 +1238,32 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         } catch (Exception e) {
             log.error("Error generating the next interview turn for schedule {}: {}",
                     scheduleId, e.getMessage(), e);
+            withdrawUnansweredAnswer(scheduleId, savedAnswerId.get());
             sendResponseComplete(scheduleId,
                     "Sorry, something went wrong on my end. Could you answer again?", false);
         }
     }
+    /**
+     * Takes back the answer just saved when the interviewer never replied to it. The candidate is asked to answer
+     * again, and the saved one would otherwise stay in the conversation, so the interviewer saw it twice and the
+     * question came back. Only done while that answer is still the last entry: once a reply was stored, it stands.
+     */
+    private void withdrawUnansweredAnswer(Long scheduleId, Long answerId) {
+        if (answerId == null) {
+            return;
+        }
+        try {
+            java.util.List<VoiceConversationEntry> entries =
+                    entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
+            if (!entries.isEmpty() && answerId.equals(entries.get(entries.size() - 1).getId())) {
+                entryRepository.deleteById(answerId);
+                log.info("Interview {}: the answer was taken back so it can be given again", scheduleId);
+            }
+        } catch (Exception ex) {
+            log.warn("Could not take back the answer for interview {}", scheduleId, ex);
+        }
+    }
+
     /**
      * When a timed-out interview should be recorded as having ended.
      *
@@ -1985,35 +2009,61 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         return found;
     }
 
-    /** Regenerate an off-plan question rather than allowing a premature topic switch. */
+    /** Times the interviewer is asked again for a question that is off the plan or a repeat, before the server settles it. */
+    private static final int MAX_QUESTION_RETRIES = 3;
+
+    /**
+     * Regenerate an off-plan question rather than allowing a premature topic switch.
+     *
+     * <p>Asked up to {@link #MAX_QUESTION_RETRIES} times. It used to be asked once and then the turn failed, which the
+     * candidate saw as "something went wrong, answer again" after a clear answer. Each further attempt says what was
+     * wrong with the last. A question that never follows the plan is still not published.</p>
+     */
     private ParsedInterviewReply askToFollowPlan(CandidateInterviewSchedule schedule, ParsedInterviewReply original,
             String turnPrompt, String problem,
             com.rightpath.service.InterviewLevelProgression.Expected expected, java.util.List<String> required) {
-        try {
-            log.info("Interview {}: question sent back, {}", schedule.getId(), problem);
-            String directive = "Your question does not follow the assessment plan: " + problem + ". Keep your [SCORE] "
-                    + "for the last answer, acknowledge it briefly, and ask your next question on " + expected.skill()
-                    + " at " + expected.level()
-                    + (expected.coding() ? ", as a coding task ([CODING] with a Task type line and two examples)" : "")
-                    + ", tagged [SKILL:" + expected.skill() + "] [LEVEL:" + expected.level() + "] with its [TOPIC] and "
-                    + "[COMPETENCY].";
-            String reply = openAiStreamingService.chatCompletion(
-                    contextService.buildContextMessages(schedule, turnPrompt + "\n\n" + directive));
-            if (reply != null && !reply.isBlank()) {
-                ParsedInterviewReply retry = replyParser.parse(reply);
-                if (!retry.closing() && planMismatch(expected, retry, required) == null) {
-                    Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
-                    return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
-                            retry.topic() != null ? retry.topic() : original.topic(), false, retry.level(),
-                            original.codeMismatch() || retry.codeMismatch(), retry.skill(),
-                            original.notEnglish() || retry.notEnglish(), retry.competency());
+        String why = problem;
+        for (int attempt = 1; attempt <= MAX_QUESTION_RETRIES; attempt++) {
+            try {
+                log.info("Interview {}: question sent back (attempt {}), {}", schedule.getId(), attempt, why);
+                String directive = "Your question does not follow the assessment plan: " + why + ". Keep your [SCORE] "
+                        + "for the last answer, acknowledge it briefly, and ask your next question on " + expected.skill()
+                        + " at " + expected.level()
+                        + (expected.coding() ? ", as a coding task ([CODING] with a Task type line and two examples)" : "")
+                        + ", tagged [SKILL:" + expected.skill() + "] [LEVEL:" + expected.level() + "] with its [TOPIC] and "
+                        + "[COMPETENCY]. Do not mention or move to any other skill."
+                        + (attempt > 1 ? " This is attempt " + attempt + ": the earlier ones were rejected, so follow "
+                                + "the plan exactly." : "");
+                String reply = openAiStreamingService.chatCompletion(
+                        contextService.buildContextMessages(schedule, turnPrompt + "\n\n" + directive));
+                if (reply != null && !reply.isBlank()) {
+                    ParsedInterviewReply retry = replyParser.parse(reply);
+                    if (!retry.closing() && !retry.spokenText().isBlank()) {
+                        String left = planMismatch(expected, retry, required);
+                        if (left == null) {
+                            return onPlan(original, retry, retry.skill(), retry.level());
+                        }
+                        why = left;
+                    }
                 }
+            } catch (Exception e) {
+                log.warn("Could not bring interview {} back to its plan (attempt {})", schedule.getId(), attempt, e);
             }
-        } catch (Exception e) {
-            log.warn("Could not bring interview {} back to its plan", schedule.getId(), e);
         }
-        log.warn("Interview {}: the question still did not follow the plan after one retry", schedule.getId());
+        // Never published off the plan or with its tags changed: a question on one skill filed under another would
+        // be rated against the wrong skill and skew the result. The turn is retried by the caller instead.
+        log.warn("Interview {}: the question still did not follow the plan after {} attempts", schedule.getId(),
+                MAX_QUESTION_RETRIES);
         throw new IllegalStateException("Could not generate a question following the active topic plan; retry this turn.");
+    }
+
+    private static ParsedInterviewReply onPlan(ParsedInterviewReply original, ParsedInterviewReply retry, String skill,
+            String level) {
+        Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
+        return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
+                retry.topic() != null ? retry.topic() : original.topic(), false, level,
+                original.codeMismatch() || retry.codeMismatch(), skill,
+                original.notEnglish() || retry.notEnglish(), retry.competency());
     }
 
     /** Said first, every time an answer was not in English, before the interviewer re-asks the question. */
@@ -2236,39 +2286,65 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         return closed.contains(skill) || closed.contains(announced);
     }
 
-    /** Regenerate a repeated question; never publish the invalid original if regeneration fails. */
+    /**
+     * Regenerate a repeated question, up to {@link #MAX_QUESTION_RETRIES} times, telling the interviewer which skills
+     * are still open so it does not go back to one already finished (Java, then SQL, then Java again).
+     *
+     * <p>One retry was too few: the first came back off the plan or repeated often enough that the candidate saw
+     * "something went wrong, answer again" after a clear answer. If every attempt still repeats, the turn fails rather
+     * than publish the repeat.</p>
+     */
     private ParsedInterviewReply askForUnaskedQuestion(CandidateInterviewSchedule schedule,
             ParsedInterviewReply original, String turnPrompt, String earlier) {
-        try {
-            log.info("Interview {}: question sent back, it repeats an earlier one", schedule.getId());
-            String reply = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
-                    turnPrompt + "\n\nYour question repeats one already asked in this interview or the prior L2 round: \"" + earlier
-                            + "\". Keep your [SCORE] for the last answer and ask a question that tests something no "
-                            + "earlier question did, on the current active skill in the assessment sequence, with all its tags. Do "
-                            + "not reword the earlier question."));
-            if (reply != null && !reply.isBlank()) {
-                ParsedInterviewReply retry = replyParser.parse(reply);
-                if (!retry.closing() && !original.spokenText().isBlank()
-                        && !InterviewContextService.sameQuestion(original.spokenText(), retry.spokenText())
-                        && InterviewContextService.repeatedQuestion(
-                                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
-                                retry.spokenText()) == null
-                        && contextService.repeatedPriorRoundQuestion(schedule, retry.spokenText()) == null
-                        && !returnsToClosedSkill(schedule, retry)
-                        && !repeatsCompetency(schedule, retry)) {
-                    Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
-                    return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
-                            retry.topic() != null ? retry.topic() : original.topic(), false,
-                            retry.level() != null ? retry.level() : original.level(),
-                            original.codeMismatch() || retry.codeMismatch(),
-                            retry.skill() != null ? retry.skill() : original.skill(),
-                            original.notEnglish() || retry.notEnglish(), retry.competency());
+        java.util.List<String> required = contextService.requiredSkills(schedule);
+        java.util.Set<String> closed = com.rightpath.service.InterviewLevelProgression.closedSkills(
+                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), required);
+        java.util.List<String> open = required.stream().filter(skill -> !closed.contains(skill)).toList();
+        for (int attempt = 1; attempt <= MAX_QUESTION_RETRIES; attempt++) {
+            try {
+                log.info("Interview {}: question sent back (attempt {}), it repeats an earlier one", schedule.getId(),
+                        attempt);
+                String reply = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
+                        turnPrompt + "\n\nYour question repeats one already asked in this interview or the prior L2 round: \""
+                                + earlier + "\". Keep your [SCORE] for the last answer and ask a question that tests "
+                                + "something no earlier question did, on the current active skill in the assessment "
+                                + "sequence, with all its tags. Do not reword the earlier question."
+                                + (closed.isEmpty() ? "" : " Never return to a finished skill: " + String.join(", ", closed) + ".")
+                                + (open.isEmpty() ? "" : " Skills still open: " + String.join(", ", open) + ".")
+                                + (attempt > 1 ? " This is attempt " + attempt + ": the earlier ones were rejected." : "")));
+                if (reply != null && !reply.isBlank()) {
+                    ParsedInterviewReply retry = replyParser.parse(reply);
+                    if (!retry.closing() && !retry.spokenText().isBlank()
+                            && !InterviewContextService.sameQuestion(original.spokenText(), retry.spokenText())) {
+                        if (InterviewContextService.repeatedQuestion(
+                                        entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
+                                        retry.spokenText()) == null
+                                && contextService.repeatedPriorRoundQuestion(schedule, retry.spokenText()) == null
+                                && !returnsToClosedSkill(schedule, retry)
+                                && !repeatsCompetency(schedule, retry)) {
+                            return merged(original, retry);
+                        }
+                    }
                 }
+            } catch (Exception e) {
+                log.warn("Could not replace a repeated question in interview {} (attempt {})", schedule.getId(),
+                        attempt, e);
             }
-        } catch (Exception e) {
-            log.warn("Could not replace a repeated question in interview {}", schedule.getId(), e);
         }
+        // A repeat, a prior-round question or a return to a finished skill is never published; the caller retries.
+        log.warn("Interview {}: could not get a fresh question after {} attempts", schedule.getId(),
+                MAX_QUESTION_RETRIES);
         throw new IllegalStateException("Could not generate a fresh question on the active topic; retry this turn.");
+    }
+
+    private static ParsedInterviewReply merged(ParsedInterviewReply original, ParsedInterviewReply retry) {
+        Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
+        return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
+                retry.topic() != null ? retry.topic() : original.topic(), false,
+                retry.level() != null ? retry.level() : original.level(),
+                original.codeMismatch() || retry.codeMismatch(),
+                retry.skill() != null ? retry.skill() : original.skill(),
+                original.notEnglish() || retry.notEnglish(), retry.competency());
     }
 
     /** Asks once for a question on a different competency; the original stands if the second try repeats too. */

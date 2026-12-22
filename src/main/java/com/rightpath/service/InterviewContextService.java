@@ -34,6 +34,9 @@ public class InterviewContextService {
     private final InterviewTemplateService templateService;
     private final InterviewLevelProgression levelProgression;
     private final CandidateNameResolver nameResolver;
+    /** Optional so the service can still be built by hand; without it the job's Skills field alone sets the skills. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.rightpath.util.EvaluationCategoryFormatter categoryFormatter;
     /** Optional so the service can still be built by hand; without it L3 simply gets no earlier-round briefing. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private PriorRoundProfileService priorRoundProfile;
@@ -479,7 +482,11 @@ public class InterviewContextService {
             if (skills == null || skills.isBlank() || skills.contains("{{")) {
                 return List.of();
             }
-            return com.rightpath.util.SkillMatcher.parseSkills(skills);
+            List<String> listed = com.rightpath.util.SkillMatcher.parseSkills(skills);
+            // The job's skill weightage, when it has one, decides which skills are asked about.
+            List<String> weighted = categoryFormatter == null ? null
+                    : categoryFormatter.skillsFor(schedule.getJobPrefix(), schedule.getEffectiveRound(), listed);
+            return weighted == null || weighted.isEmpty() ? listed : weighted;
         } catch (Exception e) {
             log.debug("No skill list for job {}", schedule.getJobPrefix(), e);
             return List.of();
