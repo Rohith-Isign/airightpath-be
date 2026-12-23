@@ -122,4 +122,49 @@ class AdvancedRoundPlanTest {
         for (int i = 0; i < 4; i++) ask(history, "Java", "EXPERT");
         assertEquals("SQL", plan.expectedNextAdvanced(history, weighted, 36).skill());
     }
+
+    private static void rated(List<VoiceConversationEntry> history, String skill, String level, int score) {
+        history.add(VoiceConversationEntry.builder().role(ConversationRole.INTERVIEWER).skill(skill).level(level)
+                .content("q").build());
+        history.add(VoiceConversationEntry.builder().role(ConversationRole.CANDIDATE).content("a")
+                .answerScore(score).build());
+    }
+
+    @Test
+    void aPassingSkillTheJobWeightsHeavilyIsAskedUpToItsShareNotJustItsTenLevelQuestions() {
+        org.springframework.test.util.ReflectionTestUtils.setField(plan, "topLevel", "INTERMEDIATE");
+        plan.setCodingSkills("cobol");
+        var weighted = new com.rightpath.util.WeightedSkills(List.of("Java", "SQL", "HTML"),
+                java.util.Map.of("java", 60.0, "sql", 30.0, "html", 10.0));
+
+        List<VoiceConversationEntry> history = new ArrayList<>();
+        for (int i = 0; i < 5; i++) rated(history, "Java", "BASIC", 8);
+        for (int i = 0; i < 5; i++) rated(history, "Java", "INTERMEDIATE", 8);
+        // Both levels passed after ten questions, but Java's share of 36 is 18: it is still owed questions.
+        var next = plan.expectedNext(history, weighted, 36);
+        assertEquals("Java", next.skill());
+        assertEquals("INTERMEDIATE", next.level());
+        assertEquals(List.of("Java", "SQL", "HTML"), plan.unfinished(history, weighted, 36));
+
+        for (int i = 0; i < 8; i++) rated(history, "Java", "INTERMEDIATE", 8);
+        assertEquals("SQL", plan.expectedNext(history, weighted, 36).skill());
+        assertEquals("BASIC", plan.expectedNext(history, weighted, 36).level());
+
+        // Without weights the same ten questions finish the skill, as before.
+        List<VoiceConversationEntry> even = new ArrayList<>();
+        for (int i = 0; i < 5; i++) rated(even, "Java", "BASIC", 8);
+        for (int i = 0; i < 5; i++) rated(even, "Java", "INTERMEDIATE", 8);
+        assertEquals("SQL", plan.expectedNext(even, List.of("Java", "SQL", "HTML"), 36).skill());
+    }
+
+    @Test
+    void aSkillTheCandidateFailsIsNotPaddedToItsShare() {
+        org.springframework.test.util.ReflectionTestUtils.setField(plan, "topLevel", "INTERMEDIATE");
+        plan.setCodingSkills("cobol");
+        var weighted = new com.rightpath.util.WeightedSkills(List.of("Java", "SQL"),
+                java.util.Map.of("java", 70.0, "sql", 30.0));
+        List<VoiceConversationEntry> history = new ArrayList<>();
+        for (int i = 0; i < 3; i++) rated(history, "Java", "BASIC", 2); // three misses stop the skill
+        assertEquals("SQL", plan.expectedNext(history, weighted, 36).skill());
+    }
 }

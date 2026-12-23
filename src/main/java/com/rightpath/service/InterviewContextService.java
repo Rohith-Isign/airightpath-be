@@ -443,7 +443,7 @@ public class InterviewContextService {
                 if (sequence != null) {
                     messages.add(Map.of("role", "system", "content", sequence));
                 }
-                String levels = levelProgression.buildDirective(history, required);
+                String levels = levelProgression.buildDirective(history, required, template.effectiveMax());
                 if (levels != null) {
                     messages.add(Map.of("role", "system", "content", levels));
                 }

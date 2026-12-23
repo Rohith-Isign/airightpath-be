@@ -361,6 +361,11 @@ public class InterviewLevelProgression {
 
     /** As above, counting each skill under the job's own name for it. */
     public String buildDirective(List<VoiceConversationEntry> entries, List<String> required) {
+        return buildDirective(entries, required, 0);
+    }
+
+    /** As above within the question limit, so a heavily weighted skill that passed is told to keep going. */
+    public String buildDirective(List<VoiceConversationEntry> entries, List<String> required, int maxQuestions) {
         Map<String, SkillState> skills = compute(entries, required);
         if (skills.isEmpty()) {
             return null;
@@ -371,7 +376,11 @@ public class InterviewLevelProgression {
                 .append("and NEVER tell the candidate their level or progress.\n");
         skills.forEach((skill, state) -> {
             sb.append("- ").append(skill).append(": ");
-            if (state.finished) {
+            if (state.finished && owesMore(entries, required, skills, skill, maxQuestions)) {
+                sb.append(LEVELS.get(state.top)).append(" passed, but the job weights this skill heavily: keep asking ")
+                        .append("new questions at ").append(LEVELS.get(state.top))
+                        .append(", each on a competency not yet tested, until the system moves you on.");
+            } else if (state.finished) {
                 sb.append(LEVELS.get(state.top)).append(" passed. Finished: do not ask more about it.");
             } else if (state.stopped) {
                 String passed = state.highestPassed();
@@ -669,6 +678,16 @@ public class InterviewLevelProgression {
         if (maxQuestions <= 0 || required == null || required.isEmpty()) {
             return false;
         }
+        return questionsOn(entries, required, skill) >= shareOf(entries, required, states, skill, maxQuestions);
+    }
+
+    /**
+     * The number of new questions the skill is to get out of the limit: its weight's share of what is left after the
+     * reserve and the earlier skills' questions, or an even split without weights. Never less than three with weights
+     * (a light skill still gets a real look) and never less than one level's worth without.
+     */
+    private int shareOf(List<VoiceConversationEntry> entries, List<String> required, Map<String, SkillState> states,
+            String skill, int maxQuestions) {
         int spentOnOthers = 0;
         int waiting = 0;
         for (String other : required) {
@@ -683,8 +702,8 @@ public class InterviewLevelProgression {
         }
         // Shared out by the job's weights when it has them: a skill weighted 50 gets five times the questions of one
         // weighted 10, and an even share otherwise.
-        double mine = com.rightpath.util.WeightedSkills.weightIn(required, skill) == null ? 0
-                : com.rightpath.util.WeightedSkills.weightIn(required, skill);
+        Double weight = com.rightpath.util.WeightedSkills.weightIn(required, skill);
+        double mine = weight == null ? 0 : weight;
         double ahead = 0;
         if (mine > 0) {
             for (String other : required) {
@@ -694,9 +713,27 @@ public class InterviewLevelProgression {
             }
         }
         int left = maxQuestions - reservedQuestions - spentOnOthers;
-        int share = Math.max(Math.max(1, questionsPerLevel),
-                mine > 0 ? (int) Math.round(left * mine / (mine + ahead)) : left / (1 + waiting));
-        return questionsOn(entries, required, skill) >= share;
+        if (mine > 0) {
+            return Math.max(Math.min(3, Math.max(1, questionsPerLevel)), (int) Math.round(left * mine / (mine + ahead)));
+        }
+        return Math.max(Math.max(1, questionsPerLevel), left / (1 + waiting));
+    }
+
+    /**
+     * Whether a skill that has passed its last level is still owed questions because the job weights it heavily. The
+     * levels alone end a skill after ten questions in L2, which would cap a skill weighted at 60% at the same ten as one
+     * weighted at 20%; its share is a target, so it is asked more at its top level, each on a new competency. Only for
+     * a skill the candidate passed (one that stopped is not padded) and only when the job has weights.
+     */
+    private boolean owesMore(List<VoiceConversationEntry> entries, List<String> required, Map<String, SkillState> states,
+            String skill, int maxQuestions) {
+        SkillState state = states.get(skill);
+        if (state == null || !state.finished || maxQuestions <= 0 || required == null
+                || com.rightpath.util.WeightedSkills.weightIn(required, skill) == null
+                || timeShareSpent(entries, required, skill)) {
+            return false;
+        }
+        return questionsOn(entries, required, skill) < shareOf(entries, required, states, skill, maxQuestions);
     }
 
     /**
@@ -747,7 +784,8 @@ public class InterviewLevelProgression {
     /** As {@link #isComplete}, also counting a skill whose share of the question limit is spent. */
     private boolean isComplete(List<VoiceConversationEntry> entries, List<String> required,
             Map<String, SkillState> states, String skill, int maxQuestions) {
-        boolean levelsDone = isDone(states.get(skill)) || shareSpent(entries, required, states, skill, maxQuestions);
+        boolean levelsDone = shareSpent(entries, required, states, skill, maxQuestions)
+                || (isDone(states.get(skill)) && !owesMore(entries, required, states, skill, maxQuestions));
         return levelsDone && codingOwed(entries, required, skill).isEmpty();
     }
 
@@ -800,7 +838,7 @@ public class InterviewLevelProgression {
     public List<String> unfinished(List<VoiceConversationEntry> entries, List<String> required, int maxQuestions) {
         Map<String, SkillState> states = compute(entries, required);
         return required.stream().filter(s -> !closedSkills(entries, required).contains(s))
-                .filter(s -> !isDone(states.get(s)))
+                .filter(s -> !isDone(states.get(s)) || owesMore(entries, required, states, s, maxQuestions))
                 .filter(s -> !shareSpent(entries, required, states, s, maxQuestions)).toList();
     }
 
