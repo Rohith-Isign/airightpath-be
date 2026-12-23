@@ -1576,7 +1576,15 @@ public class InterviewEvaluationService {
     private Map<String, Double> skillWeights(CandidateInterviewSchedule schedule, List<String> required) {
         if (required.isEmpty()) return Map.of();
         Map<String, Double> weights = new java.util.HashMap<>();
-        for (var category : categoryFormatter.getCategories(schedule.getJobPrefix(), schedule.getEffectiveRound())) {
+        // The same list the questions were asked from (the round's own skill weightage, else the job's shared one),
+        // so the weights scored are the weights the interview followed.
+        List<com.rightpath.entity.EvaluationCategory> weightage = categoryFormatter == null ? List.of()
+                : categoryFormatter.skillWeightage(schedule.getJobPrefix(), schedule.getEffectiveRound(), required);
+        if (weightage == null || weightage.isEmpty()) {
+            weightage = categoryFormatter == null ? List.of()
+                    : categoryFormatter.getCategories(schedule.getJobPrefix(), schedule.getEffectiveRound());
+        }
+        for (var category : weightage) {
             if (category.getCategoryName() != null && Double.isFinite(category.getWeight()) && category.getWeight() >= 0) {
                 weights.put(category.getCategoryName().trim().toLowerCase(java.util.Locale.ROOT), category.getWeight());
             }

@@ -36,6 +36,7 @@ public class JobPromptController {
     private final JobPromptService jobPromptService;
     private final EvaluationCategoryRepository evaluationCategoryRepository;
     private final EvaluationCategoryFormatter categoryFormatter;
+    private final com.rightpath.repository.JobPostRepository jobPostRepository;
     private final InterviewTemplateService templateService;
     private final com.rightpath.service.JobPromptCopyService copyService;
     private final com.rightpath.service.DefaultPrompts defaultPrompts;
@@ -176,6 +177,21 @@ public class JobPromptController {
             log.warn("Evaluation categories for job {} rejected: weights total {}", jobPrefix, totalWeight);
             throw new IllegalArgumentException("Category weights must be between 0 and 100 and total exactly 100; they total "
                     + totalWeight + ".");
+        }
+
+        // The job's skills decide what is asked, so a skill weightage for the shared list or a technical round must
+        // name exactly those skills. A round override may change the weights, never which skills are asked.
+        if (!clearingRoundOverride && (round == null || round.isTechnical())) {
+            String problem = EvaluationCategoryFormatter.skillWeightageProblem(
+                    request.getCategories().stream().map(EvaluationCategorySaveRequest.CategoryItem::getCategoryName)
+                            .toList(),
+                    jobPostRepository.findByJobPrefix(jobPrefix)
+                            .map(job -> com.rightpath.util.SkillMatcher.parseSkills(job.getKeySkills()))
+                            .orElse(List.of()));
+            if (problem != null) {
+                log.warn("Evaluation categories for job {} rejected: {}", jobPrefix, problem);
+                throw new IllegalArgumentException(problem);
+            }
         }
 
         // Scoped to the round being edited. Reading every row and deleting

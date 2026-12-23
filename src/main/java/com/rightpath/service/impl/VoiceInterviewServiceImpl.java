@@ -1100,6 +1100,18 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     && !ceilingHit && !closingAsked && !moreQuestionsWelcome;
             boolean stoppingEarly = sharedState != null && sharedState.get("early-stop:" + scheduleId).isPresent();
             if (wantsToClose && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
+                    && current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                    && !uncovered.isEmpty()) {
+                // L3 may not close while a skill has not had its share or still owes its advanced coding task.
+                ParsedInterviewReply continued = askToContinue(current, "The assessment is not complete, so do NOT "
+                        + "close the interview yet. Skills still to cover: " + String.join(", ", uncovered)
+                        + ". Ask the next question the assessment sequence names, with all its tags.");
+                if (continued != null) {
+                    parsed = continued;
+                    finished = false;
+                }
+            }
+            if (wantsToClose && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
                     && current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
                 String gap = levelProgression.completionGap(
                         entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId),
@@ -1548,6 +1560,15 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
      */
     private java.util.List<String> uncoveredSkills(CandidateInterviewSchedule schedule,
             EffectiveInterviewTemplate template) {
+        if (levelProgression != null
+                && schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+            // The advanced round: every skill has to have had its share, with its advanced coding, before it may close.
+            java.util.List<String> advancedSkills = contextService.requiredSkills(schedule);
+            return advancedSkills == null || advancedSkills.isEmpty() ? java.util.List.of()
+                    : levelProgression.unfinishedAdvanced(
+                            entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
+                            advancedSkills, template.effectiveMax());
+        }
         if (levelProgression == null
                 || schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL
                 || contextService.inResumePhase(schedule)) {

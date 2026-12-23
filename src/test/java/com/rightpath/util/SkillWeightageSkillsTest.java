@@ -52,4 +52,32 @@ class SkillWeightageSkillsTest {
         var formatter = formatterWith(List.of());
         assertEquals(List.of("Java"), formatter.skillsFor("J1", InterviewRound.L2_TECHNICAL, List.of("Java")));
     }
+
+    @Test
+    void aSkillWeightageMustNameEveryJobSkillExactlyOnce() {
+        List<String> job = List.of("Java", "SQL", "HTML");
+        assertEquals(null, EvaluationCategoryFormatter.skillWeightageProblem(List.of("html", "Java", "SQL"), job));
+        // Not a skill weightage at all: behavioural or broad categories are left alone.
+        assertEquals(null, EvaluationCategoryFormatter.skillWeightageProblem(List.of("Communication", "Ownership"), job));
+        org.junit.jupiter.api.Assertions.assertNotNull(
+                EvaluationCategoryFormatter.skillWeightageProblem(List.of("Java", "SQL"), job));
+        org.junit.jupiter.api.Assertions.assertNotNull(
+                EvaluationCategoryFormatter.skillWeightageProblem(List.of("Java", "SQL", "HTML", "Docker"), job));
+        org.junit.jupiter.api.Assertions.assertNotNull(
+                EvaluationCategoryFormatter.skillWeightageProblem(List.of("Java", "Java", "SQL", "HTML"), job));
+    }
+
+    @Test
+    void aRoundsOwnSkillWeightageWinsOverTheSharedOne() {
+        var repo = (EvaluationCategoryRepository) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {EvaluationCategoryRepository.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "findAllByJobPrefixAndRoundIsNull" -> List.of(cat("Java", 50), cat("SQL", 50));
+                    case "findAllByJobPrefixAndRound" -> List.of(cat("Java", 20), cat("SQL", 80));
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        var formatter = new EvaluationCategoryFormatter(repo);
+        assertEquals(List.of("SQL", "Java"),
+                formatter.skillsFor("J1", InterviewRound.L3_ADVANCED_TECHNICAL, List.of("Java", "SQL")));
+    }
 }

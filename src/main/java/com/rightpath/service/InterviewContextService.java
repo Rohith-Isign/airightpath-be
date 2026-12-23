@@ -349,15 +349,18 @@ public class InterviewContextService {
      */
     EffectiveInterviewTemplate extendedForCoverage(CandidateInterviewSchedule schedule,
             EffectiveInterviewTemplate template) {
+        boolean advanced = schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL;
         if (levelProgression == null || coverageExtraQuestions <= 0
-                || schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                || (schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL && !advanced)
                 || schedule.getTotalQuestionsAsked() < template.effectiveMax() - 2) {
             return template;
         }
         List<String> required = requiredSkills(schedule);
-        if (required == null || required.isEmpty() || levelProgression.unfinished(
-                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), required,
-                template.effectiveMax()).isEmpty()) {
+        List<VoiceConversationEntry> entries = entryRepository
+                .findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId());
+        if (required == null || required.isEmpty() || (advanced
+                ? levelProgression.unfinishedAdvanced(entries, required, template.effectiveMax())
+                : levelProgression.unfinished(entries, required, template.effectiveMax())).isEmpty()) {
             return template;
         }
         return new EffectiveInterviewTemplate(template.minQuestions(), template.maxQuestions() + coverageExtraQuestions,
@@ -550,7 +553,9 @@ public class InterviewContextService {
         }
         List<String> ordered = new java.util.ArrayList<>(mapped);
         ordered.addAll(unmapped);
-        List<String> result = List.copyOf(ordered);
+        // The weights travel with the list, so the questions are shared out by them.
+        List<String> result = jobSkills instanceof com.rightpath.util.WeightedSkills weighted
+                ? weighted.reordered(ordered) : List.copyOf(ordered);
         skillOrder.put(schedule.getId(), result);
         log.info("Interview {}: skill order {} (on the résumé or introduction: {})", schedule.getId(), result, mapped);
         return result;

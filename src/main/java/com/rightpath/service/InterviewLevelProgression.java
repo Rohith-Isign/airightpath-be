@@ -681,8 +681,21 @@ public class InterviewLevelProgression {
                 waiting++;
             }
         }
+        // Shared out by the job's weights when it has them: a skill weighted 50 gets five times the questions of one
+        // weighted 10, and an even share otherwise.
+        double mine = com.rightpath.util.WeightedSkills.weightIn(required, skill) == null ? 0
+                : com.rightpath.util.WeightedSkills.weightIn(required, skill);
+        double ahead = 0;
+        if (mine > 0) {
+            for (String other : required) {
+                if (!other.equals(skill) && !states.containsKey(other) && questionsOn(entries, required, other) == 0) {
+                    ahead += com.rightpath.util.WeightedSkills.weightIn(required, other);
+                }
+            }
+        }
+        int left = maxQuestions - reservedQuestions - spentOnOthers;
         int share = Math.max(Math.max(1, questionsPerLevel),
-                (maxQuestions - reservedQuestions - spentOnOthers) / (1 + waiting));
+                mine > 0 ? (int) Math.round(left * mine / (mine + ahead)) : left / (1 + waiting));
         return questionsOn(entries, required, skill) >= share;
     }
 
@@ -945,6 +958,16 @@ public class InterviewLevelProgression {
         return Math.max(2, (maxQuestions - reservedQuestions) / skills);
     }
 
+    /** As above for one skill: its weight's share of what is left of the question limit, never fewer than two. */
+    int advancedQuestionsFor(List<String> required, int maxQuestions, String skill) {
+        Double weight = com.rightpath.util.WeightedSkills.weightIn(required, skill);
+        if (weight == null || maxQuestions <= 0) {
+            return advancedQuestionsPerSkill(required, maxQuestions);
+        }
+        double total = required.stream().mapToDouble(s -> com.rightpath.util.WeightedSkills.weightIn(required, s)).sum();
+        return Math.max(2, (int) Math.round((maxQuestions - reservedQuestions) * weight / total));
+    }
+
     /**
      * The next question L3 calls for, or null when every skill has had its share. One skill at a time as one block:
      * the skill in progress until it has had its questions, then the next required skill not yet closed. Advanced for
@@ -956,7 +979,6 @@ public class InterviewLevelProgression {
         if (required == null || required.isEmpty()) {
             return null;
         }
-        int share = advancedQuestionsPerSkill(required, maxQuestions);
         java.util.Set<String> closed = closedSkills(entries, required);
         String lastAsked = null;
         for (VoiceConversationEntry entry : entries) {
@@ -968,11 +990,15 @@ public class InterviewLevelProgression {
             }
         }
         String current = null;
-        if (lastAsked != null && !closed.contains(lastAsked) && questionsOn(entries, required, lastAsked) < share) {
+        // A skill stays open while it still owes a coding task, whatever its share: the share used to run out first.
+        if (lastAsked != null && !closed.contains(lastAsked)
+                && (questionsOn(entries, required, lastAsked) < advancedQuestionsFor(required, maxQuestions, lastAsked)
+                        || !advancedCodingOwed(entries, required, lastAsked).isEmpty())) {
             current = lastAsked;
         } else {
             for (String skill : required) {
-                if (!closed.contains(skill) && questionsOn(entries, required, skill) < share) {
+                if (!closed.contains(skill)
+                        && questionsOn(entries, required, skill) < advancedQuestionsFor(required, maxQuestions, skill)) {
                     current = skill;
                     break;
                 }
@@ -981,8 +1007,25 @@ public class InterviewLevelProgression {
         if (current == null) {
             return null;
         }
+        // A coding skill owes an advanced coding task at each level it reaches (Advanced, then Expert), so the round
+        // tests coding at depth on the job's own coding skills rather than leaving it to the model.
+        List<String> owed = advancedCodingOwed(entries, required, current);
+        if (!owed.isEmpty()) {
+            return new Expected(current, owed.get(0), true);
+        }
         int asked = questionsOn(entries, required, current);
+        int share = advancedQuestionsFor(required, maxQuestions, current);
         return new Expected(current, asked < (share + 1) / 2 ? "ADVANCED" : "EXPERT", false);
+    }
+
+    /** The L3 levels at which a coding skill still owes a coding task, once it has been asked at them. */
+    List<String> advancedCodingOwed(List<VoiceConversationEntry> entries, List<String> required, String skill) {
+        if (!isCodingSkill(skill)) {
+            return List.of();
+        }
+        java.util.Set<String> asked = levelsAsked(entries, required, skill);
+        java.util.Set<String> done = codingDoneAt(entries, required, skill);
+        return List.of("ADVANCED", "EXPERT").stream().filter(asked::contains).filter(l -> !done.contains(l)).toList();
     }
 
     /** The instruction for L3's next question, or null when every skill has had its share. */
@@ -998,9 +1041,28 @@ public class InterviewLevelProgression {
                 + "Skills are asked one at a time, as one block each. Closed skill blocks (never return to these): "
                 + String.join(", ", closed) + ".\n"
                 + "YOUR NEXT NEW QUESTION: " + next.skill() + " at " + next.level() + ". Tag it [SKILL:" + next.skill()
-                + "] [LEVEL:" + next.level() + "]. A question that does not match is sent back. Each skill gets "
-                + advancedQuestionsPerSkill(required, maxQuestions) + " new questions: Advanced first, then Expert. "
+                + "] [LEVEL:" + next.level() + "]"
+                + (next.coding() ? ", as an advanced coding task ([CODING], with its Task type line and two examples), "
+                        + "pitched at " + next.level() + " depth for the job" : "")
+                + ". A question that does not match is sent back. Every coding skill gets an advanced coding task at "
+                + "ADVANCED and at EXPERT. Each skill gets "
+                + advancedQuestionsFor(required, maxQuestions, next.skill())
+                + " new questions (more for the skills the job weights most): Advanced first, then Expert. "
                 + "Stay on " + next.skill() + " until the system moves you to the next skill, and never come back to "
                 + "a skill once you have moved on from it. Each question tests a competency not yet tested for it.";
+    }
+
+    /** Skills L3 has not finished with: not closed, and still short of their share of questions or owing coding. */
+    public List<String> unfinishedAdvanced(List<VoiceConversationEntry> entries, List<String> required,
+            int maxQuestions) {
+        if (required == null || required.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<String> closed = closedSkills(entries, required);
+        return required.stream()
+                .filter(skill -> !closed.contains(skill))
+                .filter(skill -> questionsOn(entries, required, skill) < advancedQuestionsFor(required, maxQuestions, skill)
+                        || !advancedCodingOwed(entries, required, skill).isEmpty())
+                .toList();
     }
 }
