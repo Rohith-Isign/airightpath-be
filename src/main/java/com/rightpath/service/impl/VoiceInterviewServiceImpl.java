@@ -1032,15 +1032,20 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // complete, a new skill at Basic, and the coding task where one is owed. The plan was only an
             // instruction, and the interviewer left Python half-assessed and started Machine Learning at
             // Intermediate. Checked here, and sent back once if it does not match.
-            if (current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+            if ((current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                    || current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL)
                     && levelProgression != null && !parsed.closing() && !isClosingQuestion(parsed.spokenText())
                     && !moreQuestionsWelcome && !closingAsked && current.getTotalQuestionsAsked() > 1
                     && !resumeQuestion && introductionReask == null && !contextService.inResumePhase(current)
                     && (parsed.turnKind() == null || parsed.turnKind() == TurnKind.NEW_QUESTION)) {
                 java.util.List<String> required = contextService.requiredSkills(current);
                 com.rightpath.service.InterviewLevelProgression.Expected expected =
-                        levelProgression.expectedNext(historyWithScore(scheduleId, parsed.answerScore()), required,
-                                template.effectiveMax());
+                        current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                                ? levelProgression.expectedNextAdvanced(
+                                        historyWithScore(scheduleId, parsed.answerScore()), required,
+                                        template.effectiveMax())
+                                : levelProgression.expectedNext(historyWithScore(scheduleId, parsed.answerScore()),
+                                        required, template.effectiveMax());
                 String problem = planMismatch(expected, parsed, required);
                 if (problem != null) {
                     parsed = askToFollowPlan(current, parsed, turnPrompt, problem, expected, required);
@@ -2270,6 +2275,10 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         }
         if (earlier == null && !isFollowUp(reply) && repeatsCompetency(schedule, reply)) {
             earlier = "Already assessed competency " + reply.competency();
+        }
+        // The same question in other words: the wording checks above do not see it.
+        if (earlier == null && !isFollowUp(reply) && !reply.closing()) {
+            earlier = contextService.semanticallyRepeatedQuestion(schedule, reply.spokenText());
         }
         if (earlier == null && returnsToClosedSkill(schedule, reply)) {
             earlier = "Completed topic " + reply.skill() + ". Stay on the current topic; do not return to a closed topic";

@@ -239,6 +239,77 @@ public class InterviewContextService {
         return null;
     }
 
+    /**
+     * An earlier question that asks the same thing in other words, or null.
+     *
+     * <p>{@link #repeatedQuestion} compares wording, so "difference between class and id selectors" and "how do class
+     * selectors compare with id selectors" passed as two questions (the same CSS question asked twice in a row).
+     * Earlier questions that share some of the new one's key words are put to the model, which says whether any asks
+     * the same thing. Only those that share words are sent, so most turns cost no extra call.</p>
+     */
+    public String semanticallyRepeatedQuestion(CandidateInterviewSchedule schedule, String question) {
+        try {
+            java.util.Set<String> wanted = keyWords(questionPart(question));
+            if (wanted.size() < 3) {
+                return null;
+            }
+            List<String> candidates = new ArrayList<>();
+            boolean first = true;
+            for (VoiceConversationEntry entry : entryRepository
+                    .findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId())) {
+                if (entry.getRole() != com.rightpath.enums.ConversationRole.INTERVIEWER) {
+                    continue;
+                }
+                if (first) {
+                    first = false;
+                    continue;
+                }
+                if (entry.getTurnKind() != null && entry.getTurnKind() != com.rightpath.enums.TurnKind.NEW_QUESTION) {
+                    continue;
+                }
+                java.util.Set<String> earlier = keyWords(questionPart(entry.getContent()));
+                int smaller = Math.min(wanted.size(), earlier.size());
+                if (smaller < 3) {
+                    continue;
+                }
+                java.util.Set<String> both = new java.util.HashSet<>(wanted);
+                both.retainAll(earlier);
+                if ((double) both.size() / smaller >= 0.4) {
+                    candidates.add(questionPart(entry.getContent()));
+                }
+            }
+            if (candidates.isEmpty()) {
+                return null;
+            }
+            if (candidates.size() > 6) {
+                candidates = candidates.subList(candidates.size() - 6, candidates.size());
+            }
+            StringBuilder list = new StringBuilder();
+            for (int i = 0; i < candidates.size(); i++) {
+                list.append(i + 1).append(". ").append(candidates.get(i)).append('\n');
+            }
+            String reply = openAiStreamingService.chatCompletion(List.of(
+                    Map.of("role", "system", "content", "You compare interview questions. Reply with JSON only."),
+                    Map.of("role", "user", "content", "Does the NEW question ask for the same knowledge as any EARLIER "
+                            + "question, even if worded differently (the same concept, comparison or definition)? "
+                            + "Reply {\"same\": <number of that earlier question or 0>}.\nNEW: "
+                            + questionPart(question) + "\nEARLIER:\n" + list)));
+            if (reply == null) {
+                return null;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"same\"\\s*:\\s*(\\d+)").matcher(reply);
+            if (m.find()) {
+                int index = Integer.parseInt(m.group(1));
+                if (index >= 1 && index <= candidates.size()) {
+                    return candidates.get(index - 1);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not compare question meaning for interview {}", schedule.getId(), e);
+        }
+        return null;
+    }
+
     public InterviewContextService(VoiceConversationEntryRepository entryRepository,
                                    OpenAiStreamingService openAiStreamingService,
                                    JobPromptService jobPromptService,
@@ -373,6 +444,16 @@ public class InterviewContextService {
                 if (levels != null) {
                     messages.add(Map.of("role", "system", "content", levels));
                 }
+            }
+        }
+
+        // The advanced round has the same server-decided order, one skill at a time, Advanced then Expert.
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                && schedule.getTotalQuestionsAsked() > 0 && levelProgression != null) {
+            String advanced = levelProgression.buildAdvancedDirective(history, requiredSkills(schedule),
+                    template.effectiveMax());
+            if (advanced != null) {
+                messages.add(Map.of("role", "system", "content", advanced));
             }
         }
 

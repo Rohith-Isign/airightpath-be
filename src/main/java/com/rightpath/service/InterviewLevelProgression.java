@@ -930,4 +930,77 @@ public class InterviewLevelProgression {
         }
         return sb.toString();
     }
+
+    // ---- L3 (advanced technical round) ------------------------------------------------------------------------
+
+    /**
+     * Questions each skill gets in L3: an even split of what is left of the question limit after the reserve, never
+     * fewer than two. L3 does not climb Basic to Expert as L2 does: it asks Advanced questions first, then Expert.
+     */
+    int advancedQuestionsPerSkill(List<String> required, int maxQuestions) {
+        int skills = Math.max(1, required == null ? 1 : required.size());
+        if (maxQuestions <= 0) {
+            return 4;
+        }
+        return Math.max(2, (maxQuestions - reservedQuestions) / skills);
+    }
+
+    /**
+     * The next question L3 calls for, or null when every skill has had its share. One skill at a time as one block:
+     * the skill in progress until it has had its questions, then the next required skill not yet closed. Advanced for
+     * the first half of a skill's questions, Expert for the rest. Without this, L3 only had a "never go back" check
+     * and moved between skills (Java, SQL, HTML, Java again).
+     */
+    public Expected expectedNextAdvanced(List<VoiceConversationEntry> entries, List<String> required,
+            int maxQuestions) {
+        if (required == null || required.isEmpty()) {
+            return null;
+        }
+        int share = advancedQuestionsPerSkill(required, maxQuestions);
+        java.util.Set<String> closed = closedSkills(entries, required);
+        String lastAsked = null;
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() == ConversationRole.INTERVIEWER && entry.getSkill() != null) {
+                String named = canonical(entry.getSkill(), required);
+                if (named != null) {
+                    lastAsked = named;
+                }
+            }
+        }
+        String current = null;
+        if (lastAsked != null && !closed.contains(lastAsked) && questionsOn(entries, required, lastAsked) < share) {
+            current = lastAsked;
+        } else {
+            for (String skill : required) {
+                if (!closed.contains(skill) && questionsOn(entries, required, skill) < share) {
+                    current = skill;
+                    break;
+                }
+            }
+        }
+        if (current == null) {
+            return null;
+        }
+        int asked = questionsOn(entries, required, current);
+        return new Expected(current, asked < (share + 1) / 2 ? "ADVANCED" : "EXPERT", false);
+    }
+
+    /** The instruction for L3's next question, or null when every skill has had its share. */
+    public String buildAdvancedDirective(List<VoiceConversationEntry> entries, List<String> required,
+            int maxQuestions) {
+        Expected next = expectedNextAdvanced(entries, required, maxQuestions);
+        if (next == null) {
+            return null;
+        }
+        java.util.Set<String> closed = closedSkills(entries, required);
+        return "ASSESSMENT SEQUENCE (advanced round) — decided by the system; follow it exactly.\n"
+                + "The job's skills are: " + String.join(", ", required) + ". Tag [SKILL] with one of these names only.\n"
+                + "Skills are asked one at a time, as one block each. Closed skill blocks (never return to these): "
+                + String.join(", ", closed) + ".\n"
+                + "YOUR NEXT NEW QUESTION: " + next.skill() + " at " + next.level() + ". Tag it [SKILL:" + next.skill()
+                + "] [LEVEL:" + next.level() + "]. A question that does not match is sent back. Each skill gets "
+                + advancedQuestionsPerSkill(required, maxQuestions) + " new questions: Advanced first, then Expert. "
+                + "Stay on " + next.skill() + " until the system moves you to the next skill, and never come back to "
+                + "a skill once you have moved on from it. Each question tests a competency not yet tested for it.";
+    }
 }
