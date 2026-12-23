@@ -858,6 +858,11 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
 
         // --- Phase 2: Use InterviewService.answer ---
      // --- Phase 2: Use InterviewService.answer ---
+        // A failure before the reply is stored (a model timeout, a reply that never settles on the plan, a database
+        // blip) is tried once more before the candidate hears anything: the answer was heard, so an apology and a
+        // request to answer again should be the last resort, not the first.
+        java.util.concurrent.atomic.AtomicBoolean replyStored = new java.util.concurrent.atomic.AtomicBoolean();
+        for (int turnAttempt = 1; ; turnAttempt++) {
         try {
             // Reloaded so the answer just saved is part of the conversation the
             // model is about to read, and so the question count is current.
@@ -1234,32 +1239,55 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             if (!persisted) {
                 return;
             }
+            replyStored.set(true);
 
             sendResponseComplete(scheduleId, spoken, finished, parsed.closing() ? "ai_closed" : "question_limit",
                     turn.turnKind(), mismatchFlagged.get(), answerNotEnglish);
 
-            if (!isCodeExplanation(spoken)) {
-                textToSpeechService.generateAndStreamTTS(scheduleId, stripQuestionTypeTags(spoken));
+            // The question is already stored and sent. What follows must never turn into an apology on top of it:
+            // a voice or summary failure used to land here and the candidate was shown "something went wrong" as
+            // the interviewer's next question, with the real one already on screen.
+            try {
+                if (!isCodeExplanation(spoken)) {
+                    textToSpeechService.generateAndStreamTTS(scheduleId, stripQuestionTypeTags(spoken));
+                }
+            } catch (Exception ex) {
+                log.warn("Interview {}: the question was sent but its voice failed", scheduleId, ex);
             }
-
-            if (finished) {
-                // Scores the whole transcript, code and all.
-                evaluationService.triggerEvaluationAsync(scheduleId);
-            } else {
-                // Keeps the rolling summary in step, so context that drops out
-                // of the verbatim window is not simply lost.
-                contextService.updateRunningSummary(
-                        scheduleRepo.findById(scheduleId).orElseThrow());
+            try {
+                if (finished) {
+                    // Scores the whole transcript, code and all.
+                    evaluationService.triggerEvaluationAsync(scheduleId);
+                } else {
+                    // Keeps the rolling summary in step, so context that drops out
+                    // of the verbatim window is not simply lost.
+                    contextService.updateRunningSummary(
+                            scheduleRepo.findById(scheduleId).orElseThrow());
+                }
+            } catch (Exception ex) {
+                log.warn("Interview {}: the question was sent but the follow-up work failed", scheduleId, ex);
             }
+            break;
 
         } catch (Exception e) {
+            if (!replyStored.get() && turnAttempt < MAX_TURN_ATTEMPTS) {
+                log.warn("Interview {}: the next turn failed (attempt {}); trying again", scheduleId, turnAttempt, e);
+                continue;
+            }
             log.error("Error generating the next interview turn for schedule {}: {}",
                     scheduleId, e.getMessage(), e);
-            withdrawUnansweredAnswer(scheduleId, savedAnswerId.get());
-            sendResponseComplete(scheduleId,
-                    "Sorry, something went wrong on my end. Could you answer again?", false);
+            if (!replyStored.get()) {
+                withdrawUnansweredAnswer(scheduleId, savedAnswerId.get());
+                sendResponseComplete(scheduleId,
+                        "Sorry, something went wrong on my end. Could you answer again?", false);
+            }
+            break;
+        }
         }
     }
+
+    /** Times a turn is generated before the candidate is told it failed. */
+    private static final int MAX_TURN_ATTEMPTS = 2;
     /**
      * Takes back the answer just saved when the interviewer never replied to it. The candidate is asked to answer
      * again, and the saved one would otherwise stay in the conversation, so the interviewer saw it twice and the
@@ -1455,8 +1483,14 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     .map(Long::parseLong).orElse(0L);
             boolean confirmedTranscript = com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)
                     && openAiStreamingService.confirmNotEnglish("a non-English language", transcript, transcript);
-            if (!confirmedTranscript && foreign == 0 && sharedState.get(
-                    com.rightpath.service.AudioTranscriptionService.languageMixedKey(scheduleId)).isEmpty()) {
+            long total = sharedState.get(AudioTranscriptionServiceKeys.total(scheduleId))
+                    .map(Long::parseLong).orElse(0L);
+            // Sent back only when the answer really was in another language: most of its audio confirmed as one, or
+            // the text itself in another script. One chunk in several, or a single word flagged by the "mixed"
+            // check, is an accent or a borrowed word, and an English answer the candidate could read on screen was
+            // refused with "Kindly speak in English only".
+            boolean mostlyForeign = foreign > 0 && foreign * 2 >= Math.max(1, total);
+            if (!confirmedTranscript && !mostlyForeign) {
                 return false;
             }
             CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId).orElse(null);
