@@ -26,6 +26,7 @@ import com.rightpath.enums.LearningTier;
 import com.rightpath.exceptions.LearningQuotaException;
 import com.rightpath.exceptions.ResourceNotFoundException;
 import com.rightpath.repository.learning.CommunicationAttemptRepository;
+import com.rightpath.service.OpenAiStreamingService;
 import com.rightpath.service.learning.LearningAi;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.communication.CommunicationCatalog.Level;
@@ -67,6 +68,19 @@ public class CommunicationService {
     private final LearningAi ai;
     private final BusinessSchedule schedule;
     private final TransactionTemplate tx;
+    /** Optional so unit tests stay unchanged; powers real MP3 synthesis for Listening audio clips. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private OpenAiStreamingService openAiStreamingService;
+
+    /** Small bounded cache so replaying a generated Listening MP3 does not re-call OpenAI TTS. */
+    private static final int MAX_AUDIO_CACHE = 20;
+    private final Map<String, byte[]> audioCache = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<>(MAX_AUDIO_CACHE, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+                    return size() > MAX_AUDIO_CACHE;
+                }
+            });
 
     public CommunicationService(CommunicationAttemptRepository attempts, CommunicationGenerator generator,
             LearningEntitlementService entitlements, LearningAi ai, BusinessSchedule schedule, TransactionTemplate tx) {
@@ -216,6 +230,33 @@ public class CommunicationService {
     public AttemptView attempt(String email, String id) {
         entitlements.require(email, LearningTier.GROW);
         return view(find(email, id));
+    }
+
+    /** Synthesizes (or returns cached) MP3 audio for a candidate's Listening attempt. */
+    public byte[] audio(String email, String id) {
+        entitlements.require(email, LearningTier.GROW);
+        CommunicationAttempt a = find(email, id);
+        if (!Skill.LISTENING.name().equals(a.getSkill())) {
+            throw new IllegalArgumentException("Audio is only available for listening exercises");
+        }
+        byte[] cached = audioCache.get(a.getAttemptKey());
+        if (cached != null && cached.length > 0) {
+            return cached;
+        }
+        if (openAiStreamingService == null) {
+            return new byte[0];
+        }
+        JsonNode task = ai.fromJson(a.getTaskJson(), JsonNode.class);
+        String script = task.path("script").asText("").trim();
+        if (script.isEmpty()) {
+            return new byte[0];
+        }
+        byte[] mp3 = openAiStreamingService.textToSpeech(script);
+        if (mp3 != null && mp3.length > 0) {
+            audioCache.put(a.getAttemptKey(), mp3);
+            return mp3;
+        }
+        return new byte[0];
     }
 
     // ── Submit ────────────────────────────────────────────────────────────
