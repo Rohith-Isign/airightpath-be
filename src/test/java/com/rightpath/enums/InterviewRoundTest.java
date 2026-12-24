@@ -1,6 +1,7 @@
 package com.rightpath.enums;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -70,11 +71,26 @@ class InterviewRoundTest {
     }
 
     @Test
+    void roundsRunInOrderAndEachNeedsTheOneBefore() {
+        assertEquals(null, InterviewRound.L2_TECHNICAL.previous());
+        assertEquals(InterviewRound.L2_TECHNICAL, InterviewRound.L3_ADVANCED_TECHNICAL.previous());
+        assertEquals(InterviewRound.L3_ADVANCED_TECHNICAL, InterviewRound.L4_MANAGERIAL.previous());
+        assertEquals("L3", InterviewRound.L3_ADVANCED_TECHNICAL.shortName());
+    }
+
+    @Test
+    void onlyTheManagerialRoundIsNotTechnical() {
+        assertTrue(InterviewRound.L2_TECHNICAL.isTechnical());
+        assertTrue(InterviewRound.L3_ADVANCED_TECHNICAL.isTechnical());
+        assertFalse(InterviewRound.L4_MANAGERIAL.isTechnical());
+    }
+
+    @Test
     void bothRoundsAreDistinctAndNamedByLevel() {
         // The levels are how this team refers to the rounds, so the names carry
         // them rather than only describing the content.
         assertTrue(InterviewRound.L2_TECHNICAL.name().startsWith("L2"));
-        assertTrue(InterviewRound.L3_BEHAVIORAL.name().startsWith("L3"));
-        assertNotEquals(InterviewRound.L2_TECHNICAL, InterviewRound.L3_BEHAVIORAL);
+        assertTrue(InterviewRound.L4_MANAGERIAL.name().startsWith("L4"));
+        assertNotEquals(InterviewRound.L2_TECHNICAL, InterviewRound.L4_MANAGERIAL);
     }
 }

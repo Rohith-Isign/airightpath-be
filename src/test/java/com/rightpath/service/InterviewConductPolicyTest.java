@@ -249,4 +249,54 @@ class InterviewConductPolicyTest {
 
         assertTrue(rules.contains("questioned only on certain topics"), rules);
     }
+
+    @Test
+    void l2PacesFromAnHourAndClosesNaturallyNearNinetyMinutes() {
+        CandidateInterviewSchedule schedule = after(5);
+        schedule.setRound(com.rightpath.enums.InterviewRound.L2_TECHNICAL);
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(59));
+        assertFalse(policy.isL2WindingDown(schedule));
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(61));
+        assertTrue(policy.isL2WindingDown(schedule));
+        assertFalse(policy.isL2ClosingDue(schedule));
+        assertTrue(policy.asSystemMessage(schedule, TEMPLATE).contains("Start winding down now"));
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(86));
+        assertTrue(policy.isL2ClosingDue(schedule));
+        assertTrue(policy.asSystemMessage(schedule, TEMPLATE).contains("normal closing conversation"));
+        assertTrue(policy.asSystemMessage(schedule, TEMPLATE).contains("NOT a hard timeout"));
+        schedule.setRound(com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL);
+        assertFalse(policy.isL2ClosingDue(schedule));
+    }
+
+    @Test
+    void l3RecordsSkillEvidenceWithoutRestartingTheBasicLadder() {
+        CandidateInterviewSchedule schedule = after(3);
+        schedule.setRound(com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL);
+        String rules = policy.asSystemMessage(schedule, TEMPLATE);
+        assertTrue(rules.contains("[SKILL:name]"));
+        assertTrue(rules.contains("[LEVEL:ADVANCED]"));
+        assertTrue(rules.contains("L3 starts at ADVANCED"));
+        assertFalse(rules.contains("Take each skill up from BASIC"));
+    }
+
+    @Test
+    void slowL2InterviewKeepsCoverageAfterNinetyMinutes() {
+        CandidateInterviewSchedule schedule = after(10);
+        schedule.setStartedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(95));
+        String rules = policy.pacingGuidance(schedule);
+        assertTrue(rules.contains("continue the assessment sequence"));
+        assertTrue(rules.contains("never overrides outstanding skill coverage"));
+        assertFalse(rules.contains("Do not start another technical"));
+    }
+
+    @Test
+    void allRoundsKeepMandatoryEnglishAlertsRegardlessOfJobPrompts() {
+        for (var round : com.rightpath.enums.InterviewRound.values()) {
+            CandidateInterviewSchedule schedule = after(3);
+            schedule.setRound(round);
+            String rules = policy.asSystemMessage(schedule, TEMPLATE);
+            assertTrue(rules.contains(InterviewConductPolicy.ENGLISH_ONLY_RULE));
+            assertTrue(rules.contains("[NOT_ENGLISH]"));
+        }
+    }
 }

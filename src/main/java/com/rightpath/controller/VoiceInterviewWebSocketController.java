@@ -40,6 +40,9 @@ public class VoiceInterviewWebSocketController {
     private final ProctoringEventRepository proctoringEventRepository;
 
     private final SharedStateStore sharedState;
+    /** Per-interview synchronization monitors so concurrent WebSocket turn packets cannot overlap Phase 1/2 mutations. */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Object> scheduleLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public VoiceInterviewWebSocketController(
             VoiceInterviewService voiceInterviewService,
@@ -75,7 +78,9 @@ public class VoiceInterviewWebSocketController {
             sendError(scheduleId, "Authentication required");
             return false;
         }
-        boolean owned = scheduleRepo.findByIdAndEmail(scheduleId, email).isPresent();
+        boolean owned = scheduleRepo.findById(scheduleId)
+                .map(s -> s.getEmail() != null && s.getEmail().equalsIgnoreCase(email))
+                .orElseGet(() -> scheduleRepo.findByIdAndEmail(scheduleId, email).isPresent());
         if (!owned) {
             log.warn("Ownership check failed: user {} does not own schedule {}", email, scheduleId);
             sendError(scheduleId, "Unauthorized: schedule does not belong to you");
@@ -164,9 +169,15 @@ public class VoiceInterviewWebSocketController {
                 scheduleId,
                 request.getTranscript() != null ? request.getTranscript().length() : 0);
 
-        // Message deduplication — skip dedup check for skipped questions
-        // (empty transcript would hash-collide across consecutive skips)
-        if (!request.isSkipped() && request.getTranscript() != null) {
+        // Message deduplication — prefer explicit clientTurnId so retries/skips remain idempotent.
+        String turnId = request.getClientTurnId();
+        if (turnId != null && !turnId.isBlank()) {
+            String dedupKey = scheduleId + ":turn:" + turnId.trim();
+            if (!sharedState.setIfAbsent("answer-dedup:" + dedupKey, "1", ANSWER_DEDUP_WINDOW)) {
+                log.warn("Duplicate answer detected for schedule {} (key=answer-dedup:{}), ignoring", scheduleId, dedupKey);
+                return;
+            }
+        } else if (!request.isSkipped() && request.getTranscript() != null) {
             String dedupKey = scheduleId + ":" + request.getTranscript().hashCode();
             if (!sharedState.setIfAbsent("answer-dedup:" + dedupKey, "1", ANSWER_DEDUP_WINDOW)) {
                 log.warn("Duplicate answer detected for schedule {}, ignoring", scheduleId);
@@ -174,11 +185,14 @@ public class VoiceInterviewWebSocketController {
             }
         }
 
-        try {
-            voiceInterviewService.processVoiceAnswer(scheduleId, request);
-        } catch (Exception e) {
-            log.error("Error processing answer for schedule {}", scheduleId, e);
-            sendError(scheduleId, "Failed to process answer: " + e.getMessage());
+        Object lock = scheduleLocks.computeIfAbsent(scheduleId, ignored -> new Object());
+        synchronized (lock) {
+            try {
+                voiceInterviewService.processVoiceAnswer(scheduleId, request);
+            } catch (Exception e) {
+                log.error("Error processing answer for schedule {}", scheduleId, e);
+                sendError(scheduleId, "Failed to process answer: " + e.getMessage());
+            }
         }
     }
 

@@ -31,7 +31,7 @@ class EvaluationRoundRulesTest {
 
     @Test
     void theBehaviouralRoundIsGradedOnSpecificOwnedExamples() {
-        String rules = InterviewEvaluationService.gradingRules(InterviewRound.L3_BEHAVIORAL);
+        String rules = InterviewEvaluationService.gradingRules(InterviewRound.L4_MANAGERIAL);
         assertTrue(rules.contains("Not assessed"));
         assertTrue(rules.contains("specific, concrete examples"));
         assertFalse(rules.contains("[RUN OUTPUT]"), "no coding rules in the behavioural round");

@@ -58,7 +58,7 @@ class InterviewResultsRoundFilterTest {
     void noRoundReturnsEveryRound() {
         givenSchedules(
                 schedule("tech@example.test", InterviewRound.L2_TECHNICAL),
-                schedule("behave@example.test", InterviewRound.L3_BEHAVIORAL),
+                schedule("behave@example.test", InterviewRound.L4_MANAGERIAL),
                 schedule("historic@example.test", null));
 
         assertEquals(3, service.getResults(JOB, null).size());
@@ -68,10 +68,10 @@ class InterviewResultsRoundFilterTest {
     void aRoundKeepsOnlyThatRound() {
         givenSchedules(
                 schedule("tech@example.test", InterviewRound.L2_TECHNICAL),
-                schedule("behave@example.test", InterviewRound.L3_BEHAVIORAL));
+                schedule("behave@example.test", InterviewRound.L4_MANAGERIAL));
 
         List<CandidateInterviewSchedule> behavioural =
-                service.getResults(JOB, InterviewRound.L3_BEHAVIORAL);
+                service.getResults(JOB, InterviewRound.L4_MANAGERIAL);
 
         assertEquals(1, behavioural.size());
         assertEquals("behave@example.test", behavioural.get(0).getEmail());
@@ -85,7 +85,7 @@ class InterviewResultsRoundFilterTest {
 
         assertEquals(1, service.getResults(JOB, InterviewRound.L2_TECHNICAL).size(),
                 "a null round should read as the default round, not as no round");
-        assertTrue(service.getResults(JOB, InterviewRound.L3_BEHAVIORAL).isEmpty(),
+        assertTrue(service.getResults(JOB, InterviewRound.L4_MANAGERIAL).isEmpty(),
                 "a null round must not also answer to the behavioural filter");
     }
 
@@ -96,13 +96,13 @@ class InterviewResultsRoundFilterTest {
         // stops the summary cards from disagreeing with the table.
         givenSchedules(
                 schedule("a@example.test", InterviewRound.L2_TECHNICAL),
-                schedule("b@example.test", InterviewRound.L3_BEHAVIORAL),
+                schedule("b@example.test", InterviewRound.L4_MANAGERIAL),
                 schedule("c@example.test", null),
-                schedule("d@example.test", InterviewRound.L3_BEHAVIORAL));
+                schedule("d@example.test", InterviewRound.L4_MANAGERIAL));
 
         int all = service.getResults(JOB, null).size();
         int technical = service.getResults(JOB, InterviewRound.L2_TECHNICAL).size();
-        int behavioural = service.getResults(JOB, InterviewRound.L3_BEHAVIORAL).size();
+        int behavioural = service.getResults(JOB, InterviewRound.L4_MANAGERIAL).size();
 
         assertEquals(all, technical + behavioural);
         assertEquals(2, technical);
@@ -114,9 +114,9 @@ class InterviewResultsRoundFilterTest {
         // The endpoints allow an absent jobPrefix, which reads every interview.
         when(scheduleRepo.findAll()).thenReturn(List.of(
                 schedule("tech@example.test", InterviewRound.L2_TECHNICAL),
-                schedule("behave@example.test", InterviewRound.L3_BEHAVIORAL)));
+                schedule("behave@example.test", InterviewRound.L4_MANAGERIAL)));
 
         assertEquals(1, service.getResults(null, InterviewRound.L2_TECHNICAL).size());
-        assertEquals(1, service.getResults("  ", InterviewRound.L3_BEHAVIORAL).size());
+        assertEquals(1, service.getResults("  ", InterviewRound.L4_MANAGERIAL).size());
     }
 }

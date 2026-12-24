@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.rightpath.entity.CandidateInterviewSchedule;
 import com.rightpath.enums.AttemptStatus;
+import com.rightpath.enums.CompletionReason;
 
 public interface CandidateInterviewScheduleRepository extends JpaRepository<CandidateInterviewSchedule, Long> {
 
@@ -28,9 +29,13 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 
 	List<CandidateInterviewSchedule> findByEmailAndAttemptStatus(String email, String attemptStatus);
 
-	// Optional: With deadline validation
-		@Query("SELECT c FROM CandidateInterviewSchedule c WHERE c.email = :email AND c.attemptStatus = com.rightpath.enums.AttemptStatus.NOT_ATTEMPTED")
+	// Active and resumable interviews (NOT_ATTEMPTED or IN_PROGRESS) for this candidate.
+		@Query("SELECT c FROM CandidateInterviewSchedule c WHERE c.email = :email AND c.attemptStatus IN (com.rightpath.enums.AttemptStatus.NOT_ATTEMPTED, com.rightpath.enums.AttemptStatus.IN_PROGRESS)")
 	List<CandidateInterviewSchedule> findActiveInterviewsByEmail(String email);
+
+	/** A candidate's finished interviews, newest first — what their skill-gap view is built from. */
+	List<CandidateInterviewSchedule> findByEmailIgnoreCaseAndAttemptStatusOrderByAssignedAtDesc(
+			String email, AttemptStatus attemptStatus);
 
 	List<CandidateInterviewSchedule> findAllByJobPrefix(String jobPrefix);
 
@@ -42,9 +47,49 @@ public interface CandidateInterviewScheduleRepository extends JpaRepository<Cand
 
 	// Timeout: find stale in-progress interviews
 	List<CandidateInterviewSchedule> findByAttemptStatusAndStartedAtBefore(AttemptStatus attemptStatus, LocalDateTime cutoff);
+
+	/** Find IN_PROGRESS schedules missing startedAt so abandoned unanchored rows can be timed out safely. */
+	List<CandidateInterviewSchedule> findByAttemptStatusAndStartedAtIsNull(AttemptStatus attemptStatus);
+
+	/** Interviews in this state whose page last checked in before the cutoff: the candidate has gone quiet. */
+	List<CandidateInterviewSchedule> findByAttemptStatusAndLastHeartbeatAtBefore(AttemptStatus attemptStatus,
+			LocalDateTime cutoff);
+
+	/**
+	 * Records that the interview page is still open. A single-column UPDATE, so it cannot overwrite anything else
+	 * written to the row in between (the same reason the recording-part appends are done this way).
+	 */
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Transactional
+	@Query("UPDATE CandidateInterviewSchedule c SET c.lastHeartbeatAt = :now "
+			+ "WHERE c.id = :id AND c.attemptStatus = com.rightpath.enums.AttemptStatus.IN_PROGRESS")
+	int touchHeartbeat(@Param("id") Long id, @Param("now") LocalDateTime now);
+
+	/**
+	 * Atomically closes an active IN_PROGRESS interview exactly once.
+	 * Prevents duplicate completion and duplicate evaluation triggers when multiple requests/sweeps race.
+	 */
+	@Modifying(clearAutomatically = true, flushAutomatically = true)
+	@Transactional
+	@Query("UPDATE CandidateInterviewSchedule c SET c.attemptStatus = com.rightpath.enums.AttemptStatus.COMPLETED, "
+			+ "c.endedAt = :endedAt, c.completionReason = :reason "
+			+ "WHERE c.id = :id AND c.attemptStatus = com.rightpath.enums.AttemptStatus.IN_PROGRESS")
+	int markCompletedIfInProgress(@Param("id") Long id, @Param("endedAt") LocalDateTime endedAt,
+			@Param("reason") CompletionReason reason);
 	
+	/** Every interview a candidate has for a job, newest first, whatever its round. */
+	List<CandidateInterviewSchedule> findByJobPrefixAndEmailIgnoreCaseOrderByAssignedAtDesc(
+	        String jobPrefix, String email);
+
 	Optional<CandidateInterviewSchedule> findTopByJobPrefixAndEmailOrderByAssignedAtDesc(
 	        String jobPrefix, String email);
+
+	/**
+	 * A candidate's finished, evaluated interviews that still stand, newest first.
+	 * The evidence the learning platform builds skill gaps from.
+	 */
+	List<CandidateInterviewSchedule> findByEmailIgnoreCaseAndAttemptStatusAndEvaluationJsonIsNotNullAndDeletedAtIsNullOrderByEndedAtDesc(
+	        String email, AttemptStatus attemptStatus);
 
 	/**
 	 * Add one camera recording part to the interview's list, in the database.

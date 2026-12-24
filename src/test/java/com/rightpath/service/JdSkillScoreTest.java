@@ -65,4 +65,49 @@ class JdSkillScoreTest {
         assertEquals(result.getResultReason(), read.getResultReason());
         assertEquals(result.getMeetsPassMark(), read.getMeetsPassMark());
     }
+    @Test
+    void higherPrioritySkillChangesSuitability() {
+        var result = VoiceEvaluationResult.builder().recommendation("HIRE").build();
+        InterviewEvaluationService.applyJdSkillScores(result, List.of("java", "sql"),
+                Map.of("java", 8.0, "sql", 2.0), Map.of(), 60, Map.of("java", 80.0, "sql", 20.0));
+        assertEquals(68.0, result.getScopeScore());
+        assertTrue(result.getMeetsPassMark());
+        InterviewEvaluationService.applyJdSkillScores(result, List.of("java", "sql"),
+                Map.of("java", 8.0, "sql", 2.0), Map.of(), 60, Map.of("java", 20.0, "sql", 80.0));
+        assertEquals(32.0, result.getScopeScore());
+        assertFalse(result.getMeetsPassMark());
+    }
+
+    @Test
+    void untestedHighPrioritySkillRetainsItsWeight() {
+        var result = VoiceEvaluationResult.builder().recommendation("HIRE").build();
+        InterviewEvaluationService.applyJdSkillScores(result, List.of("java", "sql"),
+                Map.of("sql", 10.0), Map.of(), 60, Map.of("java", 80.0, "sql", 20.0));
+        assertEquals(20.0, result.getScopeScore());
+        assertEquals(0.2, result.getCoverage());
+        assertFalse(result.getMeetsPassMark());
+    }
+
+    @Test
+    void managerialWeightsOverrideScopeAndKeepMissingAreas() {
+        var result = VoiceEvaluationResult.builder().scopeScore(95.0).categoryScores(List.of(
+                VoiceEvaluationResult.CategoryScore.builder().category("Leadership").score(8)
+                        .questionNumbers(List.of(1)).build())).build();
+        InterviewEvaluationService.applyWeightedCategoryFit(result, List.of(
+                com.rightpath.entity.EvaluationCategory.builder().categoryName("Leadership").weight(80).build(),
+                com.rightpath.entity.EvaluationCategory.builder().categoryName("Communication").weight(20).build()));
+        assertEquals(64.0, result.getScopeScore());
+        assertEquals(0.8, result.getCoverage());
+        assertEquals(2, result.getCategoryScores().size());
+    }
+    @Test
+    void zeroWeightSkillDoesNotChangeFitOrFailTheCandidate() {
+        var result = VoiceEvaluationResult.builder().recommendation("HIRE").build();
+        InterviewEvaluationService.applyJdSkillScores(result, List.of("java", "sql"),
+                Map.of("java", 8.0), Map.of(), 60, Map.of("java", 100.0, "sql", 0.0));
+        assertEquals(80.0, result.getScopeScore());
+        assertEquals(1.0, result.getCoverage());
+        assertTrue(result.getMeetsPassMark());
+        assertTrue(result.getMissingCoreSkills().isEmpty());
+    }
 }

@@ -91,7 +91,9 @@ public class RecordingUploadSweeper {
 
         for (InterviewRecordingUpload quiet : toJoin) {
             try {
-                if (quiet.getPartsReceived() == 0) {
+                boolean noUploadedParts = quiet.getPartsReceived() == 0
+                        && !storageService.hasUploadedParts(interviewPrefix, quiet.getBlobName(), quiet.getUploadId());
+                if (noUploadedParts) {
                     storageService.abortMultipartUpload(interviewPrefix, quiet.getBlobName(), quiet.getUploadId());
                     uploads.markAborted(quiet.getId());
                     log.info("Discarded an empty {} upload for interview {}", quiet.getKind(),
@@ -103,9 +105,18 @@ public class RecordingUploadSweeper {
                 log.info("Finished an abandoned {} recording for interview {} ({} pieces)", quiet.getKind(),
                         quiet.getInterviewScheduleId(), quiet.getPartsReceived());
             } catch (Exception e) {
-                // Tried again on the next pass.
-                log.warn("Could not finish the {} recording for interview {}: {}", quiet.getKind(),
-                        quiet.getInterviewScheduleId(), e.getMessage());
+                String msg = e.getMessage() != null ? e.getMessage() : "";
+                boolean permanent = msg.contains("NoSuchUpload") || msg.contains("NoSuchKey")
+                        || msg.contains("No parts were uploaded") || msg.contains("404");
+                if (permanent) {
+                    uploads.markFailed(quiet.getId());
+                    log.error("Stopping retries for unrecoverable {} recording upload {} on interview {}: {}",
+                            quiet.getKind(), quiet.getUploadId(), quiet.getInterviewScheduleId(), msg);
+                } else {
+                    // Transient error: retried again on the next sweep pass.
+                    log.warn("Could not finish the {} recording for interview {}: {}", quiet.getKind(),
+                            quiet.getInterviewScheduleId(), msg);
+                }
             }
         }
     }

@@ -42,6 +42,33 @@ class AssessmentSequenceTest {
     }
 
     @Test
+    void movingToHtmlPermanentlyClosesJavaEvenIfEarlierCoverageWasIncomplete() {
+        List<String> job = List.of("Java", "HTML", "SQL");
+        ask("Java", "BASIC", "Explain inheritance", TurnKind.NEW_QUESTION);
+        answer(8);
+        ask("HTML", "BASIC", "Explain semantic elements", TurnKind.NEW_QUESTION);
+        answer(8);
+        assertThat(InterviewLevelProgression.closedSkills(entries, job)).containsExactly("Java");
+        assertThat(progression.expectedNext(entries, job).skill()).isEqualTo("HTML");
+        assertThat(progression.unfinished(entries, job)).doesNotContain("Java");
+        assertThat(progression.buildSequenceDirective(entries, job))
+                .contains("Closed skill blocks (never return to these, even to fill coverage gaps): Java");
+    }
+
+    @Test
+    void closedSkillsStayClosedAcrossHistoricalAccidentalReturns() {
+        List<String> job = List.of("Java", "HTML", "SQL");
+        ask("Java", "BASIC", "q1", TurnKind.NEW_QUESTION);
+        answer(8);
+        ask("HTML", "BASIC", "q2", TurnKind.NEW_QUESTION);
+        answer(8);
+        ask("Java", "INTERMEDIATE", "old accidental return", TurnKind.NEW_QUESTION);
+        answer(8);
+        assertThat(InterviewLevelProgression.closedSkills(entries, job)).containsExactly("Java");
+        assertThat(progression.expectedNext(entries, job).skill()).isEqualTo("HTML");
+    }
+
+    @Test
     @DisplayName("tags match the job's own skill names")
     void canonicalNames() {
         assertThat(InterviewLevelProgression.canonical("numpy", JOB)).isEqualTo("NumPy");

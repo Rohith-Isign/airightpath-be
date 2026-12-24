@@ -380,13 +380,16 @@ public class JobPostServiceImpl implements JobPostService {
 				.applicationDeadline(post.getApplicationDeadline()).createdAt(post.getCreatedAt()).build();
 	}
 
+	@Transactional
 	public String applyToJob(Long jobId, String userEmail) {
+		// Both application endpoints lock the same candidate row until commit.
+		var lockedUser = usersRepository.findByEmailForApplicationUpdate(userEmail);
 		// Archived postings are closed to applications, same as on the prefix-based path.
 		JobPost jobPost = repository.findById(jobId)
 				.filter(post -> post.getDeletedAt() == null)
 				.orElseThrow(() -> new JobPostNotFoundException(jobId));
 
-		Users user = usersRepository.findById(userEmail).orElseThrow(() -> new RuntimeException("User not found"));
+		Users user = lockedUser.orElseThrow(() -> new RuntimeException("User not found"));
 
 		// Check if user already applied via existing job applications
 		boolean alreadyApplied = jobApplicationRepository

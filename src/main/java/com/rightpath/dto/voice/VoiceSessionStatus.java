@@ -17,5 +17,8 @@ public class VoiceSessionStatus {
     private int totalQuestionsAsked;
     private int warningCount;
     private LocalDateTime startedAt;
+    private LocalDateTime expiresAt;
+    private LocalDateTime serverTime;
+    private String completionReason;
     private String interviewerName;
 }

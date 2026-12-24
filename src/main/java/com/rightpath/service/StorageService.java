@@ -4,6 +4,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 public interface StorageService {
 
+    /** Opens an inclusive byte range. The caller must close the stream. */
+    java.io.InputStream openRange(String storedReference, long start, long end);
+
 	String uploadFile(String containerName, String fileName, MultipartFile file);
 
 	byte[] downloadFile(String containerName, String fileName);
@@ -98,5 +101,16 @@ public interface StorageService {
 
 	/** Throw away a started upload that will not be finished. */
 	void abortMultipartUpload(String containerName, String fileName, String uploadId);
-	 
+
+	/** Delete an object previously stored by {@link #uploadFile}, if supported. */
+	default void deleteObject(String storedReference) {
+	}
+
+	/**
+	 * Checks whether at least one uploaded part exists in storage for this multipart upload.
+	 * Defaults to true when not implemented so empty-abort logic never discards parts on fallback storage.
+	 */
+	default boolean hasUploadedParts(String containerName, String fileName, String uploadId) {
+		return true;
+	}
 }

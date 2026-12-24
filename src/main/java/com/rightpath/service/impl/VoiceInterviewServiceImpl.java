@@ -173,12 +173,36 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @Value("${interview.max-duration-minutes:0}")
     private int maxDurationMinutes;
 
+    /** L2 closes conversationally; global hard limits apply only to other rounds. */
+    private int limitMinutesFor(CandidateInterviewSchedule schedule) {
+        return schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                ? 0 : Math.max(0, maxDurationMinutes);
+    }
+
     /**
      * How long an interview left open with nobody in it is kept before it is closed on the candidate's behalf. Only
      * for interviews that were abandoned (a closed tab, a dead connection); it is far longer than any real interview.
      */
     @Value("${interview.abandoned-after-hours:12}")
     private int abandonedAfterHours;
+
+    /**
+     * How long, in minutes, a candidate whose interview was interrupted (a reload, a dropped connection, a closed
+     * tab) has to get back in. The clock runs from the page's last check-in. Past it the interview is submitted as
+     * it stands, whether or not the candidate ever returns. 0 turns the rule off.
+     */
+    @Value("${interview.reconnect-window-minutes:15}")
+    private int reconnectWindowMinutes;
+
+    /** Whether this interview's page has been gone longer than the reconnect window allows. */
+    private boolean reconnectWindowLapsed(CandidateInterviewSchedule schedule, LocalDateTime nowUtc) {
+        if (reconnectWindowMinutes <= 0 || schedule.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+            return false;
+        }
+        LocalDateTime lastSeen = schedule.getLastHeartbeatAt();
+        // No check-in on record (it began before this existed): not ours to judge, the abandoned sweep covers it.
+        return lastSeen != null && lastSeen.isBefore(nowUtc.minusMinutes(reconnectWindowMinutes));
+    }
 
     public VoiceInterviewServiceImpl(
             CandidateInterviewScheduleRepository scheduleRepo,
@@ -256,6 +280,14 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 .map(name -> "Hello " + name + ", and welcome.")
                 .orElse("Hello, and welcome.");
 
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+            // A continuation of L2, not a first meeting: thank them, and say the questions will go deeper.
+            return greeting.replace(", and welcome.", ", and welcome back.") + " Thank you for completing the L2 round. I'm "
+                    + (interviewer == null || interviewer.isBlank() ? "your interviewer" : interviewer)
+                    + ", and I'll be taking your L3 advanced technical interview today. This round goes deeper, with"
+                    + " more advanced technical and coding questions based on the role. Take a moment to think before"
+                    + " you speak if you need to. Let's begin.";
+        }
         return greeting + " I'm "
                 + (interviewer == null || interviewer.isBlank() ? "your interviewer" : interviewer)
                 + ", and I'll be taking your interview today. Answer in your own words, and take a moment to think"
@@ -413,6 +445,16 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             Long scheduleId, String clientSessionId) {
         CandidateInterviewSchedule schedule = resolveSchedule(jobPrefix, email, scheduleId);
 
+        // Gone longer than the reconnect window: too late to rejoin. Only refused here (throwing undoes anything
+        // written in this call); the sweep that runs every minute is what submits the interview.
+        LocalDateTime startedCallAt = LocalDateTime.now(ZoneOffset.UTC);
+        if (reconnectWindowLapsed(schedule, startedCallAt)) {
+            log.warn("Interview {} cannot be rejoined: no check-in for over {} minutes", schedule.getId(),
+                    reconnectWindowMinutes);
+            throw new IllegalStateException("You were disconnected for more than " + reconnectWindowMinutes
+                    + " minutes, so this interview has been submitted and cannot be continued.");
+        }
+
         // The tab's own session id, so a reload in the same tab is the same session; a new one otherwise.
         String sessionId = com.rightpath.service.ExamSessionLock.isValidSessionId(clientSessionId)
                 ? clientSessionId : java.util.UUID.randomUUID().toString();
@@ -429,6 +471,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         boolean takenOver = schedule.getAttemptStatus() == AttemptStatus.IN_PROGRESS
                 && schedule.getActiveSessionId() != null && !schedule.getActiveSessionId().equals(sessionId);
         schedule.setActiveSessionId(sessionId);
+        // Back in: the reconnect window starts again from now.
+        schedule.setLastHeartbeatAt(startedCallAt);
         scheduleRepo.save(schedule);
         if (takenOver) {
             log.warn("Interview {} opened in another window; the earlier window is closed", schedule.getId());
@@ -437,18 +481,27 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             recordSessionTakeover(schedule);
         }
 
+        // Refuse restarting an interview that has already been submitted/closed.
+        if (schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+            if (examSessionLock != null) {
+                examSessionLock.release(com.rightpath.service.ExamSessionLock.INTERVIEW, schedule.getId(), sessionId);
+            }
+            log.info("Refusing start/resume for already-completed interview {} ({})", schedule.getId(), email);
+            throw new IllegalStateException("This interview has already been submitted and cannot be restarted.");
+        }
+
         // Resume, rather than silently restart.
-        //
-        // This branch was an empty placeholder, so an interview already under
-        // way fell through to the code below: the question count went back to
-        // zero while the turns already recorded stayed where they were. The
-        // model was then handed a transcript of the earlier attempt and opened
-        // with "let's start again", and the budget no longer matched the
-        // record — 20 more questions on top of however many had been asked.
-        //
-        // Resuming hands back the question they were on and leaves the
-        // transcript and the count exactly as they are.
         if (schedule.getAttemptStatus() == AttemptStatus.IN_PROGRESS) {
+            LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+            LocalDateTime expiry = expiryOf(schedule);
+            if (expiry != null && nowUtc.isAfter(expiry)) {
+                log.warn("Interview {} cannot be resumed because duration limit {} has passed", schedule.getId(), expiry);
+                finalizeTimedOutInterview(schedule);
+                if (examSessionLock != null) {
+                    examSessionLock.release(com.rightpath.service.ExamSessionLock.INTERVIEW, schedule.getId(), sessionId);
+                }
+                throw new IllegalStateException("The time limit for this interview has expired.");
+            }
             log.info("Resuming interview {} for {}", schedule.getId(), email);
 
             String question = resumeQuestion(schedule);
@@ -466,8 +519,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     // The original deadline, not a fresh one. A refresh used
                     // to restart the browser's countdown from the full
                     // duration, so reloading was a way to buy another hour.
-                    .expiresAt(expiryOf(schedule))
+                    .expiresAt(expiry)
                     .startedAt(schedule.getStartedAt())
+                    .serverTime(nowUtc)
                     .build();
         }
 
@@ -520,7 +574,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         // Every interview opens with the candidate introducing themselves. The model was told so, but a later rule
         // ("ask the next skill at Basic") reached it on the first turn too and it opened on a technical question. The
         // opening is checked here, and replaced with the standard one if it is not an introduction.
-        if (!asksForIntroduction(parsedFirst.spokenText())) {
+        // L3 continues from L2, where the candidate already introduced themselves: it opens on the first advanced question.
+        if (schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                && !asksForIntroduction(parsedFirst.spokenText())) {
             log.info("Interview {}: the first question was not an introduction; using the standard opening",
                     schedule.getId());
             parsedFirst = new ParsedInterviewReply(INTRODUCTION_QUESTION, null, TurnKind.NEW_QUESTION, null, false);
@@ -567,34 +623,138 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 // actually ends the interview cannot disagree.
                 .expiresAt(expiryOf(schedule))
                 .startedAt(schedule.getStartedAt())
+                .serverTime(LocalDateTime.now(ZoneOffset.UTC))
                 .build();
+    }
+
+    /** Atomically finalizes an active session that exceeded its allowed time window. */
+    private void finalizeTimedOutInterview(CandidateInterviewSchedule schedule) {
+        LocalDateTime endedAt = endOfActivity(schedule);
+        int updated = scheduleRepo.markCompletedIfInProgress(
+                schedule.getId(), endedAt, CompletionReason.TIMEOUT);
+        if (updated > 0) {
+            advanceApplicationAfterInterview(schedule);
+            triggerEvaluationAfterCommit(schedule.getId());
+        }
+    }
+
+    private void triggerEvaluationAfterCommit(Long scheduleId) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            evaluationService.triggerEvaluationAsync(scheduleId);
+                        }
+                    });
+        } else {
+            evaluationService.triggerEvaluationAsync(scheduleId);
+        }
     }
 
     @Override
     @Transactional
     public ResumeResponse resumeInterview(Long scheduleId) {
-        return scheduleRepo.findByIdAndAttemptStatus(scheduleId, AttemptStatus.IN_PROGRESS)
-                .map(schedule -> {
-                    List<VoiceConversationEntry> entries = entryRepository
-                            .findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId).orElse(null);
 
-                    List<ResumeResponse.ConversationEntryDTO> history = entries.stream()
-                            .map(e -> ResumeResponse.ConversationEntryDTO.builder()
-                                    .role(e.getRole().name().toLowerCase())
-                                    .content(e.getContent())
-                                    .timestamp(e.getTimestamp().toString())
-                                    .build())
-                            .toList();
+        if (schedule == null || schedule.isDeleted()) {
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .reason("NOT_FOUND")
+                    .serverTime(nowUtc)
+                    .build();
+        }
 
-                    return ResumeResponse.builder()
-                            .hasActiveSession(true)
-                            .scheduleId(scheduleId)
-                            .currentQuestionIndex(schedule.getTotalQuestionsAsked())
-                            .warningCount(schedule.getWarningCount())
-                            .conversationHistory(history)
-                            .build();
-                })
-                .orElse(ResumeResponse.builder().hasActiveSession(false).build());
+        if (schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+            String reason = schedule.getCompletionReason() == CompletionReason.TIMEOUT
+                    ? "TIME_EXPIRED"
+                    : "ALREADY_COMPLETED";
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(AttemptStatus.COMPLETED.name())
+                    .completionReason(schedule.getCompletionReason() != null
+                            ? schedule.getCompletionReason().name()
+                            : null)
+                    .reason(reason)
+                    .startedAt(schedule.getStartedAt())
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        if (schedule.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(schedule.getAttemptStatus().name())
+                    .reason("NOT_STARTED")
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        // Away longer than the reconnect window: submit it as it stands, and tell the page it is over.
+        if (reconnectWindowLapsed(schedule, nowUtc)) {
+            log.warn("Interview {} not resumed: no check-in for over {} minutes; submitting", scheduleId,
+                    reconnectWindowMinutes);
+            finalizeTimedOutInterview(schedule);
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(AttemptStatus.COMPLETED.name())
+                    .completionReason(CompletionReason.TIMEOUT.name())
+                    .reason("TIME_EXPIRED")
+                    .startedAt(schedule.getStartedAt())
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        LocalDateTime expiry = expiryOf(schedule);
+        if (expiry != null && nowUtc.isAfter(expiry)) {
+            finalizeTimedOutInterview(schedule);
+            return ResumeResponse.builder()
+                    .hasActiveSession(false)
+                    .scheduleId(scheduleId)
+                    .attemptStatus(AttemptStatus.COMPLETED.name())
+                    .completionReason(CompletionReason.TIMEOUT.name())
+                    .reason("TIME_EXPIRED")
+                    .startedAt(schedule.getStartedAt())
+                    .expiresAt(expiry)
+                    .interviewerName(schedule.getInterviewerName())
+                    .serverTime(nowUtc)
+                    .build();
+        }
+
+        List<VoiceConversationEntry> entries = entryRepository
+                .findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
+
+        List<ResumeResponse.ConversationEntryDTO> history = entries.stream()
+                .map(e -> ResumeResponse.ConversationEntryDTO.builder()
+                        .role(e.getRole().name().toLowerCase())
+                        .content(e.getContent())
+                        .timestamp(e.getTimestamp() != null ? e.getTimestamp().toString() : null)
+                        .codeContent(e.getCodeContent())
+                        .codeLanguage(e.getCodeLanguage())
+                        .codeOutput(e.getCodeOutput())
+                        .turnKind(e.getTurnKind() != null ? e.getTurnKind().name() : null)
+                        .build())
+                .toList();
+
+        return ResumeResponse.builder()
+                .hasActiveSession(true)
+                .scheduleId(scheduleId)
+                .currentQuestionIndex(schedule.getTotalQuestionsAsked())
+                .warningCount(schedule.getWarningCount())
+                .interviewerName(schedule.getInterviewerName())
+                .startedAt(schedule.getStartedAt())
+                .expiresAt(expiry)
+                .serverTime(nowUtc)
+                .attemptStatus(AttemptStatus.IN_PROGRESS.name())
+                .conversationHistory(history)
+                .build();
     }
 
 	
@@ -614,10 +774,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         }
 
         // Another language was heard in this answer: it is not accepted, and the same question stays open.
-        if (!skipped && askAgainInEnglish(scheduleId)) {
+        if (!skipped && askAgainInEnglish(scheduleId, request.getTranscript())) {
             return;
         }
 
+        // The answer saved below, so a turn that fails before the interviewer replies can take it back.
+        java.util.concurrent.atomic.AtomicReference<Long> savedAnswerId = new java.util.concurrent.atomic.AtomicReference<>();
         // --- Phase 1: Save candidate answer (same as before) ---
         CandidateInterviewSchedule schedule = transactionTemplate.execute(status -> {
             CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId)
@@ -632,7 +794,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         .role(ConversationRole.CANDIDATE)
                         .content("[NO RESPONSE - SKIPPED]")
                         .build();
-                entryRepository.save(candidateEntry);
+                savedAnswerId.set(entryRepository.save(candidateEntry).getId());
             } else {
                 double speechDuration = (request.getWordTimestamps() != null && !request.getWordTimestamps().isEmpty())
                         ? request.getWordTimestamps().get(request.getWordTimestamps().size() - 1).getEnd()
@@ -684,7 +846,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                         .codeLanguage(request.getCodeLanguage())
                         .codeOutput(request.getCodeOutput())
                         .build();
-                entryRepository.save(candidateEntry);
+                savedAnswerId.set(entryRepository.save(candidateEntry).getId());
             }
             return s;
         });
@@ -696,6 +858,11 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
 
         // --- Phase 2: Use InterviewService.answer ---
      // --- Phase 2: Use InterviewService.answer ---
+        // A failure before the reply is stored (a model timeout, a reply that never settles on the plan, a database
+        // blip) is tried once more before the candidate hears anything: the answer was heard, so an apology and a
+        // request to answer again should be the last resort, not the first.
+        java.util.concurrent.atomic.AtomicBoolean replyStored = new java.util.concurrent.atomic.AtomicBoolean();
+        for (int turnAttempt = 1; ; turnAttempt++) {
         try {
             // Reloaded so the answer just saved is part of the conversation the
             // model is about to read, and so the question count is current.
@@ -734,6 +901,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // share of the questions before the interview may end. While any is left, the question limit, the closing
             // question and the early stop all wait, up to the extension ceiling.
             java.util.List<String> uncovered = uncoveredSkills(current, template);
+            boolean closingDue = conductPolicy.isL2ClosingDue(current);
             boolean coverageOwed = !uncovered.isEmpty()
                     && current.getTotalQuestionsAsked() < template.effectiveMax() + coverageExtraQuestions;
             if (coverageOwed && turnsLeft <= 2) {
@@ -756,6 +924,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 turnPrompt += "\n\n" + CLOSING_ANSWER_DIRECTIVE;
             } else if (closingAsked) {
                 turnPrompt += "\n\n" + FINAL_REPLY_DIRECTIVE;
+            } else if (closingDue && !coverageOwed) {
+                turnPrompt += "\n\n" + CLOSING_QUESTION_DIRECTIVE;
             } else if (coverageOwed && turnsLeft <= 2) {
                 // The budget note says the questions are nearly spent; without this the interviewer tries to close.
                 turnPrompt += COVERAGE_EXTENSION_SEPARATOR + "QUESTION LIMIT EXTENDED: these JD skills are not yet "
@@ -793,6 +963,13 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             }
 
             ParsedInterviewReply parsed = replyParser.parse(reply);
+            final boolean modelReportedNotEnglish = parsed.notEnglish();
+            final boolean initialAnswerNotEnglish = !skipped && !answeringClosing
+                    && (lastAnswerMarkedNotEnglish(scheduleId)
+                            || answerNeedsEnglishReminder(request.getTranscript(), modelReportedNotEnglish));
+            if (modelReportedNotEnglish && !initialAnswerNotEnglish && !skipped && !answeringClosing) {
+                parsed = replaceUnconfirmedLanguageReply(current, turnPrompt);
+            }
 
             // A coding question has to come with its examples. The prompt asks for two, but the model leaves them
             // off some problems, and the candidate is then left guessing the input and output they must handle.
@@ -844,7 +1021,6 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             if (introductionReask == null && !inviteQuestion && !parsed.closing()) {
                 parsed = withoutRepeat(current, parsed, turnPrompt);
             }
-            final String checkedForRepeat = parsed.spokenText();
 
             // The resume questions come first and check the resume; they do not count towards a skill's levels, so
             // whatever skill or level the model put on one is taken off.
@@ -861,15 +1037,20 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // complete, a new skill at Basic, and the coding task where one is owed. The plan was only an
             // instruction, and the interviewer left Python half-assessed and started Machine Learning at
             // Intermediate. Checked here, and sent back once if it does not match.
-            if (current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+            if ((current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                    || current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL)
                     && levelProgression != null && !parsed.closing() && !isClosingQuestion(parsed.spokenText())
                     && !moreQuestionsWelcome && !closingAsked && current.getTotalQuestionsAsked() > 1
                     && !resumeQuestion && introductionReask == null && !contextService.inResumePhase(current)
                     && (parsed.turnKind() == null || parsed.turnKind() == TurnKind.NEW_QUESTION)) {
                 java.util.List<String> required = contextService.requiredSkills(current);
                 com.rightpath.service.InterviewLevelProgression.Expected expected =
-                        levelProgression.expectedNext(historyWithScore(scheduleId, parsed.answerScore()), required,
-                                template.effectiveMax());
+                        current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                                ? levelProgression.expectedNextAdvanced(
+                                        historyWithScore(scheduleId, parsed.answerScore()), required,
+                                        template.effectiveMax())
+                                : levelProgression.expectedNext(historyWithScore(scheduleId, parsed.answerScore()),
+                                        required, template.effectiveMax());
                 String problem = planMismatch(expected, parsed, required);
                 if (problem != null) {
                     parsed = askToFollowPlan(current, parsed, turnPrompt, problem, expected, required);
@@ -879,9 +1060,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // Was the answer just given not in English? Either the speech check found it (the answer was saved
             // marked), or the interviewer saw it in the text and the text is not plainly English. Decided once
             // here, so the spoken notice, the score and the on-screen alert all agree.
-            boolean answerNotEnglish = !skipped && !answeringClosing
-                    && (lastAnswerMarkedNotEnglish(scheduleId)
-                            || (parsed.notEnglish() && !looksEnglish(request.getTranscript())));
+            boolean answerNotEnglish = initialAnswerNotEnglish
+                    || (!skipped && !answeringClosing && !modelReportedNotEnglish && parsed.notEnglish()
+                            && answerNeedsEnglishReminder(request.getTranscript(), true));
+            if (parsed.notEnglish() && !answerNotEnglish && !skipped && !answeringClosing) {
+                parsed = replaceUnconfirmedLanguageReply(current, turnPrompt);
+            }
             if (answerNotEnglish && !parsed.closing()) {
                 parsed = withEnglishNotice(parsed);
             }
@@ -921,6 +1105,18 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     && !ceilingHit && !closingAsked && !moreQuestionsWelcome;
             boolean stoppingEarly = sharedState != null && sharedState.get("early-stop:" + scheduleId).isPresent();
             if (wantsToClose && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
+                    && current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                    && !uncovered.isEmpty()) {
+                // L3 may not close while a skill has not had its share or still owes its advanced coding task.
+                ParsedInterviewReply continued = askToContinue(current, "The assessment is not complete, so do NOT "
+                        + "close the interview yet. Skills still to cover: " + String.join(", ", uncovered)
+                        + ". Ask the next question the assessment sequence names, with all its tags.");
+                if (continued != null) {
+                    parsed = continued;
+                    finished = false;
+                }
+            }
+            if (wantsToClose && !stoppingEarly && levelProgression != null && (turnsLeft > 2 || coverageOwed)
                     && current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
                 String gap = levelProgression.completionGap(
                         entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId),
@@ -937,7 +1133,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // The plan, coverage and completion checks above may have had the question written again; the new one is
             // checked for repeats as well, since a question already done came back that way.
             if (!finished && !parsed.closing() && introductionReask == null && !inviteQuestion
-                    && !moreQuestionsWelcome && !closingAsked && !parsed.spokenText().equals(checkedForRepeat)) {
+                    && !moreQuestionsWelcome && !closingAsked) {
                 parsed = withoutRepeat(current, parsed, turnPrompt);
             }
 
@@ -956,8 +1152,13 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             boolean assessmentTurn = !finished && !parsed.closing() && !isClosingQuestion(spoken) && !resumeQuestion
                     && introductionReask == null && !inviteQuestion && !closingAsked && !moreQuestionsWelcome;
 
-            transactionTemplate.execute(status -> {
+            boolean persisted = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 CandidateInterviewSchedule s = scheduleRepo.findById(scheduleId).orElseThrow();
+                if (s.getAttemptStatus() != AttemptStatus.IN_PROGRESS) {
+                    log.warn("Skipping Phase 2 persistence for interview {}: status changed to {} while generating reply",
+                            scheduleId, s.getAttemptStatus());
+                    return Boolean.FALSE;
+                }
 
                 // The rating arrives one turn late: the model judges an answer in
                 // the reply it gives to it. Written back onto the answer it is
@@ -1032,33 +1233,82 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                     recordTurnKind(s, turn.turnKind());
                 }
                 scheduleRepo.save(s);
-                return null;
-            });
+                return Boolean.TRUE;
+            }));
+
+            if (!persisted) {
+                return;
+            }
+            replyStored.set(true);
 
             sendResponseComplete(scheduleId, spoken, finished, parsed.closing() ? "ai_closed" : "question_limit",
                     turn.turnKind(), mismatchFlagged.get(), answerNotEnglish);
 
-            if (!isCodeExplanation(spoken)) {
-                textToSpeechService.generateAndStreamTTS(scheduleId, stripQuestionTypeTags(spoken));
+            // The question is already stored and sent. What follows must never turn into an apology on top of it:
+            // a voice or summary failure used to land here and the candidate was shown "something went wrong" as
+            // the interviewer's next question, with the real one already on screen.
+            try {
+                if (!isCodeExplanation(spoken)) {
+                    textToSpeechService.generateAndStreamTTS(scheduleId, stripQuestionTypeTags(spoken));
+                }
+            } catch (Exception ex) {
+                log.warn("Interview {}: the question was sent but its voice failed", scheduleId, ex);
             }
-
-            if (finished) {
-                // Scores the whole transcript, code and all.
-                evaluationService.triggerEvaluationAsync(scheduleId);
-            } else {
-                // Keeps the rolling summary in step, so context that drops out
-                // of the verbatim window is not simply lost.
-                contextService.updateRunningSummary(
-                        scheduleRepo.findById(scheduleId).orElseThrow());
+            try {
+                if (finished) {
+                    // Scores the whole transcript, code and all.
+                    evaluationService.triggerEvaluationAsync(scheduleId);
+                } else {
+                    // Keeps the rolling summary in step, so context that drops out
+                    // of the verbatim window is not simply lost.
+                    contextService.updateRunningSummary(
+                            scheduleRepo.findById(scheduleId).orElseThrow());
+                }
+            } catch (Exception ex) {
+                log.warn("Interview {}: the question was sent but the follow-up work failed", scheduleId, ex);
             }
+            break;
 
         } catch (Exception e) {
+            if (!replyStored.get() && turnAttempt < MAX_TURN_ATTEMPTS) {
+                log.warn("Interview {}: the next turn failed (attempt {}); trying again", scheduleId, turnAttempt, e);
+                continue;
+            }
             log.error("Error generating the next interview turn for schedule {}: {}",
                     scheduleId, e.getMessage(), e);
-            sendResponseComplete(scheduleId,
-                    "Sorry, something went wrong on my end. Could you answer again?", false);
+            if (!replyStored.get()) {
+                withdrawUnansweredAnswer(scheduleId, savedAnswerId.get());
+                sendResponseComplete(scheduleId,
+                        "Sorry, something went wrong on my end. Could you answer again?", false);
+            }
+            break;
+        }
         }
     }
+
+    /** Times a turn is generated before the candidate is told it failed. */
+    private static final int MAX_TURN_ATTEMPTS = 2;
+    /**
+     * Takes back the answer just saved when the interviewer never replied to it. The candidate is asked to answer
+     * again, and the saved one would otherwise stay in the conversation, so the interviewer saw it twice and the
+     * question came back. Only done while that answer is still the last entry: once a reply was stored, it stands.
+     */
+    private void withdrawUnansweredAnswer(Long scheduleId, Long answerId) {
+        if (answerId == null) {
+            return;
+        }
+        try {
+            java.util.List<VoiceConversationEntry> entries =
+                    entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
+            if (!entries.isEmpty() && answerId.equals(entries.get(entries.size() - 1).getId())) {
+                entryRepository.deleteById(answerId);
+                log.info("Interview {}: the answer was taken back so it can be given again", scheduleId);
+            }
+        } catch (Exception ex) {
+            log.warn("Could not take back the answer for interview {}", scheduleId, ex);
+        }
+    }
+
     /**
      * When a timed-out interview should be recorded as having ended.
      *
@@ -1098,11 +1348,12 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
 
     private LocalDateTime expiryOf(CandidateInterviewSchedule schedule) {
         // No limit configured: there is no moment the interview runs out.
-        if (maxDurationMinutes <= 0) {
+        int limit = limitMinutesFor(schedule);
+        if (limit <= 0) {
             return null;
         }
         LocalDateTime startedAt = schedule.getStartedAt();
-        return startedAt == null ? LocalDateTime.now(java.time.ZoneOffset.UTC) : startedAt.plusMinutes(maxDurationMinutes);
+        return startedAt == null ? LocalDateTime.now(java.time.ZoneOffset.UTC) : startedAt.plusMinutes(limit);
     }
 
     /**
@@ -1223,15 +1474,23 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
      * a candidate whose accent is repeatedly mistaken is not held on one question for good: after that the answer is
      * taken, and the scoring rule for non-English answers applies.
      */
-    private boolean askAgainInEnglish(Long scheduleId) {
+    private boolean askAgainInEnglish(Long scheduleId, String transcript) {
         if (sharedState == null) {
             return false;
         }
         try {
             long foreign = sharedState.get(AudioTranscriptionServiceKeys.foreign(scheduleId))
                     .map(Long::parseLong).orElse(0L);
-            if (foreign == 0 && sharedState.get(
-                    com.rightpath.service.AudioTranscriptionService.languageMixedKey(scheduleId)).isEmpty()) {
+            boolean confirmedTranscript = com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)
+                    && openAiStreamingService.confirmNotEnglish("a non-English language", transcript, transcript);
+            long total = sharedState.get(AudioTranscriptionServiceKeys.total(scheduleId))
+                    .map(Long::parseLong).orElse(0L);
+            // Sent back only when the answer really was in another language: most of its audio confirmed as one, or
+            // the text itself in another script. One chunk in several, or a single word flagged by the "mixed"
+            // check, is an accent or a borrowed word, and an English answer the candidate could read on screen was
+            // refused with "Kindly speak in English only".
+            boolean mostlyForeign = foreign > 0 && foreign * 2 >= Math.max(1, total);
+            if (!confirmedTranscript && !mostlyForeign) {
                 return false;
             }
             CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId).orElse(null);
@@ -1245,6 +1504,8 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             }
             clearLanguageCount(scheduleId);
             log.info("Interview {}: another language heard; answer not accepted (attempt {})", scheduleId, attempt);
+            messagingTemplate.convertAndSend("/topic/interview/" + scheduleId + "/language-warning",
+                    Map.of("source", "transcript"));
             sendResponseComplete(scheduleId, ENGLISH_RETRY, false);
             return true;
         } catch (Exception e) {
@@ -1333,6 +1594,15 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
      */
     private java.util.List<String> uncoveredSkills(CandidateInterviewSchedule schedule,
             EffectiveInterviewTemplate template) {
+        if (levelProgression != null
+                && schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL) {
+            // The advanced round: every skill has to have had its share, with its advanced coding, before it may close.
+            java.util.List<String> advancedSkills = contextService.requiredSkills(schedule);
+            return advancedSkills == null || advancedSkills.isEmpty() ? java.util.List.of()
+                    : levelProgression.unfinishedAdvanced(
+                            entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
+                            advancedSkills, template.effectiveMax());
+        }
         if (levelProgression == null
                 || schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL
                 || contextService.inResumePhase(schedule)) {
@@ -1533,7 +1803,7 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
      * out in English letters ("nenu project lo work chesanu") has almost none, so it is still caught.
      */
     static boolean looksEnglish(String transcript) {
-        if (transcript == null) {
+        if (transcript == null || com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript)) {
             return false;
         }
         String[] words = transcript.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z' ]", " ").trim()
@@ -1543,6 +1813,37 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         }
         long common = java.util.Arrays.stream(words).filter(ENGLISH_WORDS::contains).count();
         return common * 4 >= words.length;
+    }
+
+    /** A rejected language guess must not survive as a spoken warning or a language-based zero score. */
+    ParsedInterviewReply replaceUnconfirmedLanguageReply(CandidateInterviewSchedule schedule, String turnPrompt) {
+        try {
+            String corrected = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
+                    turnPrompt + "\nLanguage verification did NOT confirm non-English speech. Indian English, accents "
+                    + "and imperfect English grammar are allowed. Reassess the original answer normally. Do NOT "
+                    + "issue a language warning, use [NOT_ENGLISH], or assign zero for language. Continue the interview "
+                    + "with the appropriate question and tags, based only on the answer's actual content."));
+            if (corrected != null && !corrected.isBlank()) {
+                ParsedInterviewReply reply = replyParser.parse(corrected);
+                if (!reply.notEnglish()) return reply;
+            }
+        } catch (Exception e) {
+            log.warn("Could not regenerate an unconfirmed language warning for interview {}", schedule.getId(), e);
+        }
+        // No penalty for a failed language check or regeneration.
+        return new ParsedInterviewReply("Sorry, I had a technical problem processing that answer. "
+                + "Could you please give your answer again?", null, TurnKind.REPHRASE, null, false);
+    }
+
+    /** A mixed-language answer can contain many English words. Confirm it rather than suppressing the alert. */
+    boolean answerNeedsEnglishReminder(String transcript, boolean modelReported) {
+        if (transcript == null || transcript.isBlank()
+                || (!modelReported && !com.rightpath.service.AudioTranscriptionService.containsOtherLanguage(transcript))) {
+            return false;
+        }
+        // Neither a script nor the interviewer's tag proves the spoken language. Confirm before alerting/scoring.
+        return openAiStreamingService.confirmNotEnglish("a non-English language or a mixture of languages",
+                transcript, transcript);
     }
 
     private static final String FINAL_REPLY_DIRECTIVE =
@@ -1768,44 +2069,61 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         return found;
     }
 
-    /** Asks once for the question the plan calls for; the original stands if the second try does not match either. */
+    /** Times the interviewer is asked again for a question that is off the plan or a repeat, before the server settles it. */
+    private static final int MAX_QUESTION_RETRIES = 3;
+
+    /**
+     * Regenerate an off-plan question rather than allowing a premature topic switch.
+     *
+     * <p>Asked up to {@link #MAX_QUESTION_RETRIES} times. It used to be asked once and then the turn failed, which the
+     * candidate saw as "something went wrong, answer again" after a clear answer. Each further attempt says what was
+     * wrong with the last. A question that never follows the plan is still not published.</p>
+     */
     private ParsedInterviewReply askToFollowPlan(CandidateInterviewSchedule schedule, ParsedInterviewReply original,
             String turnPrompt, String problem,
             com.rightpath.service.InterviewLevelProgression.Expected expected, java.util.List<String> required) {
-        try {
-            log.info("Interview {}: question sent back, {}", schedule.getId(), problem);
-            String directive = "Your question does not follow the assessment plan: " + problem + ". Keep your [SCORE] "
-                    + "for the last answer, acknowledge it briefly, and ask your next question on " + expected.skill()
-                    + " at " + expected.level()
-                    + (expected.coding() ? ", as a coding task ([CODING] with a Task type line and two examples)" : "")
-                    + ", tagged [SKILL:" + expected.skill() + "] [LEVEL:" + expected.level() + "] with its [TOPIC] and "
-                    + "[COMPETENCY].";
-            String reply = openAiStreamingService.chatCompletion(
-                    contextService.buildContextMessages(schedule, turnPrompt + "\n\n" + directive));
-            if (reply != null && !reply.isBlank()) {
-                ParsedInterviewReply retry = replyParser.parse(reply);
-                if (!retry.closing() && planMismatch(expected, retry, required) == null) {
-                    Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
-                    return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
-                            retry.topic() != null ? retry.topic() : original.topic(), false, retry.level(),
-                            original.codeMismatch() || retry.codeMismatch(), retry.skill(),
-                            original.notEnglish() || retry.notEnglish(), retry.competency());
+        String why = problem;
+        for (int attempt = 1; attempt <= MAX_QUESTION_RETRIES; attempt++) {
+            try {
+                log.info("Interview {}: question sent back (attempt {}), {}", schedule.getId(), attempt, why);
+                String directive = "Your question does not follow the assessment plan: " + why + ". Keep your [SCORE] "
+                        + "for the last answer, acknowledge it briefly, and ask your next question on " + expected.skill()
+                        + " at " + expected.level()
+                        + (expected.coding() ? ", as a coding task ([CODING] with a Task type line and two examples)" : "")
+                        + ", tagged [SKILL:" + expected.skill() + "] [LEVEL:" + expected.level() + "] with its [TOPIC] and "
+                        + "[COMPETENCY]. Do not mention or move to any other skill."
+                        + (attempt > 1 ? " This is attempt " + attempt + ": the earlier ones were rejected, so follow "
+                                + "the plan exactly." : "");
+                String reply = openAiStreamingService.chatCompletion(
+                        contextService.buildContextMessages(schedule, turnPrompt + "\n\n" + directive));
+                if (reply != null && !reply.isBlank()) {
+                    ParsedInterviewReply retry = replyParser.parse(reply);
+                    if (!retry.closing() && !retry.spokenText().isBlank()) {
+                        String left = planMismatch(expected, retry, required);
+                        if (left == null) {
+                            return onPlan(original, retry, retry.skill(), retry.level());
+                        }
+                        why = left;
+                    }
                 }
+            } catch (Exception e) {
+                log.warn("Could not bring interview {} back to its plan (attempt {})", schedule.getId(), attempt, e);
             }
-        } catch (Exception e) {
-            log.warn("Could not bring interview {} back to its plan", schedule.getId(), e);
         }
-        log.warn("Interview {}: the question still did not follow the plan after one retry", schedule.getId());
-        // It goes out as it is, but filed under the skill it really asks about, so the answer (or a skip) counts
-        // there and the next question does not swing back to the skill the tag wrongly named.
-        String announced = announcedSkillSwitch(original.spokenText(), required);
-        if (announced != null && !announced.equals(
-                com.rightpath.service.InterviewLevelProgression.canonical(original.skill(), required))) {
-            return new ParsedInterviewReply(original.spokenText(), original.answerScore(), original.turnKind(),
-                    original.topic(), original.closing(), original.level(), original.codeMismatch(), announced,
-                    original.notEnglish(), original.competency());
-        }
-        return original;
+        // Never published off the plan or with its tags changed: a question on one skill filed under another would
+        // be rated against the wrong skill and skew the result. The turn is retried by the caller instead.
+        log.warn("Interview {}: the question still did not follow the plan after {} attempts", schedule.getId(),
+                MAX_QUESTION_RETRIES);
+        throw new IllegalStateException("Could not generate a question following the active topic plan; retry this turn.");
+    }
+
+    private static ParsedInterviewReply onPlan(ParsedInterviewReply original, ParsedInterviewReply retry, String skill,
+            String level) {
+        Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
+        return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
+                retry.topic() != null ? retry.topic() : original.topic(), false, level,
+                original.codeMismatch() || retry.codeMismatch(), skill,
+                original.notEnglish() || retry.notEnglish(), retry.competency());
     }
 
     /** Said first, every time an answer was not in English, before the interviewer re-asks the question. */
@@ -2007,39 +2325,90 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         String earlier = InterviewContextService.repeatedQuestion(
                 entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), reply.spokenText(),
                 isFollowUp(reply));
+        if (earlier == null) {
+            earlier = contextService.repeatedPriorRoundQuestion(schedule, reply.spokenText());
+        }
+        if (earlier == null && !isFollowUp(reply) && repeatsCompetency(schedule, reply)) {
+            earlier = "Already assessed competency " + reply.competency();
+        }
+        // The same question in other words: the wording checks above do not see it.
+        if (earlier == null && !isFollowUp(reply) && !reply.closing()) {
+            earlier = contextService.semanticallyRepeatedQuestion(schedule, reply.spokenText());
+        }
+        if (earlier == null && returnsToClosedSkill(schedule, reply)) {
+            earlier = "Completed topic " + reply.skill() + ". Stay on the current topic; do not return to a closed topic";
+        }
         return earlier == null ? reply : askForUnaskedQuestion(schedule, reply, turnPrompt, earlier);
     }
 
-    /** Asks once for a question not asked before; the original stands if the second try repeats too. */
+    private boolean returnsToClosedSkill(CandidateInterviewSchedule schedule, ParsedInterviewReply reply) {
+        var required = contextService.requiredSkills(schedule);
+        var closed = com.rightpath.service.InterviewLevelProgression.closedSkills(
+                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), required);
+        String skill = contextService.canonicalSkill(schedule, reply.skill());
+        String announced = announcedSkillSwitch(reply.spokenText(), required);
+        return closed.contains(skill) || closed.contains(announced);
+    }
+
+    /**
+     * Regenerate a repeated question, up to {@link #MAX_QUESTION_RETRIES} times, telling the interviewer which skills
+     * are still open so it does not go back to one already finished (Java, then SQL, then Java again).
+     *
+     * <p>One retry was too few: the first came back off the plan or repeated often enough that the candidate saw
+     * "something went wrong, answer again" after a clear answer. If every attempt still repeats, the turn fails rather
+     * than publish the repeat.</p>
+     */
     private ParsedInterviewReply askForUnaskedQuestion(CandidateInterviewSchedule schedule,
             ParsedInterviewReply original, String turnPrompt, String earlier) {
-        try {
-            log.info("Interview {}: question sent back, it repeats an earlier one", schedule.getId());
-            String reply = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
-                    turnPrompt + "\n\nYour question repeats one already asked in this interview: \"" + earlier
-                            + "\". Keep your [SCORE] for the last answer and ask a question that tests something no "
-                            + "earlier question did, on the same skill and at the same level, with all its tags. Do "
-                            + "not reword the earlier question."));
-            if (reply != null && !reply.isBlank()) {
-                ParsedInterviewReply retry = replyParser.parse(reply);
-                if (!retry.closing() && !original.spokenText().isBlank()
-                        && !InterviewContextService.sameQuestion(original.spokenText(), retry.spokenText())
-                        && InterviewContextService.repeatedQuestion(
-                                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
-                                retry.spokenText()) == null) {
-                    Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
-                    return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
-                            retry.topic() != null ? retry.topic() : original.topic(), false,
-                            retry.level() != null ? retry.level() : original.level(),
-                            original.codeMismatch() || retry.codeMismatch(),
-                            retry.skill() != null ? retry.skill() : original.skill(),
-                            original.notEnglish() || retry.notEnglish(), retry.competency());
+        java.util.List<String> required = contextService.requiredSkills(schedule);
+        java.util.Set<String> closed = com.rightpath.service.InterviewLevelProgression.closedSkills(
+                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), required);
+        java.util.List<String> open = required.stream().filter(skill -> !closed.contains(skill)).toList();
+        for (int attempt = 1; attempt <= MAX_QUESTION_RETRIES; attempt++) {
+            try {
+                log.info("Interview {}: question sent back (attempt {}), it repeats an earlier one", schedule.getId(),
+                        attempt);
+                String reply = openAiStreamingService.chatCompletion(contextService.buildContextMessages(schedule,
+                        turnPrompt + "\n\nYour question repeats one already asked in this interview or the prior L2 round: \""
+                                + earlier + "\". Keep your [SCORE] for the last answer and ask a question that tests "
+                                + "something no earlier question did, on the current active skill in the assessment "
+                                + "sequence, with all its tags. Do not reword the earlier question."
+                                + (closed.isEmpty() ? "" : " Never return to a finished skill: " + String.join(", ", closed) + ".")
+                                + (open.isEmpty() ? "" : " Skills still open: " + String.join(", ", open) + ".")
+                                + (attempt > 1 ? " This is attempt " + attempt + ": the earlier ones were rejected." : "")));
+                if (reply != null && !reply.isBlank()) {
+                    ParsedInterviewReply retry = replyParser.parse(reply);
+                    if (!retry.closing() && !retry.spokenText().isBlank()
+                            && !InterviewContextService.sameQuestion(original.spokenText(), retry.spokenText())) {
+                        if (InterviewContextService.repeatedQuestion(
+                                        entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()),
+                                        retry.spokenText()) == null
+                                && contextService.repeatedPriorRoundQuestion(schedule, retry.spokenText()) == null
+                                && !returnsToClosedSkill(schedule, retry)
+                                && !repeatsCompetency(schedule, retry)) {
+                            return merged(original, retry);
+                        }
+                    }
                 }
+            } catch (Exception e) {
+                log.warn("Could not replace a repeated question in interview {} (attempt {})", schedule.getId(),
+                        attempt, e);
             }
-        } catch (Exception e) {
-            log.warn("Could not replace a repeated question in interview {}", schedule.getId(), e);
         }
-        return original;
+        // A repeat, a prior-round question or a return to a finished skill is never published; the caller retries.
+        log.warn("Interview {}: could not get a fresh question after {} attempts", schedule.getId(),
+                MAX_QUESTION_RETRIES);
+        throw new IllegalStateException("Could not generate a fresh question on the active topic; retry this turn.");
+    }
+
+    private static ParsedInterviewReply merged(ParsedInterviewReply original, ParsedInterviewReply retry) {
+        Integer score = retry.answerScore() != null ? retry.answerScore() : original.answerScore();
+        return new ParsedInterviewReply(retry.spokenText(), score, TurnKind.NEW_QUESTION,
+                retry.topic() != null ? retry.topic() : original.topic(), false,
+                retry.level() != null ? retry.level() : original.level(),
+                original.codeMismatch() || retry.codeMismatch(),
+                retry.skill() != null ? retry.skill() : original.skill(),
+                original.notEnglish() || retry.notEnglish(), retry.competency());
     }
 
     /** Asks once for a question on a different competency; the original stands if the second try repeats too. */
@@ -2183,32 +2552,23 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
         CandidateInterviewSchedule schedule = scheduleRepo.findById(scheduleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found: " + scheduleId));
 
-        if (reason != CompletionReason.CANDIDATE_ENDED && schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+        if (schedule.getAttemptStatus() == AttemptStatus.COMPLETED) {
+            log.info("Interview {} is already completed ({}); ignoring duplicate end request ({})",
+                    scheduleId, schedule.getCompletionReason(), reason);
             return;
         }
 
-        schedule.setAttemptStatus(AttemptStatus.COMPLETED);
-        schedule.setEndedAt(LocalDateTime.now(java.time.ZoneOffset.UTC));
-        schedule.setCompletionReason(reason);
-        scheduleRepo.save(schedule);
-        advanceApplicationAfterInterview(schedule);
-
-        // Fire-and-forget async evaluation generation, once this has committed.
-        // Started from inside the transaction it could read the schedule before
-        // COMPLETED was visible — and then save that older state back.
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            evaluationService.triggerEvaluationAsync(scheduleId);
-                        }
-                    });
-        } else {
-            evaluationService.triggerEvaluationAsync(scheduleId);
+        // Atomic transition ensures concurrent clicks / timeout sweeps never run completion or evaluation twice.
+        int updated = scheduleRepo.markCompletedIfInProgress(
+                scheduleId, LocalDateTime.now(ZoneOffset.UTC), reason);
+        if (updated == 0) {
+            log.info("Interview {} already transitioned concurrently; skipping duplicate completion", scheduleId);
+            return;
         }
+        advanceApplicationAfterInterview(schedule);
+        triggerEvaluationAfterCommit(scheduleId);
 
-        log.info("Voice interview {} ended", scheduleId);
+        log.info("Voice interview {} ended (reason={})", scheduleId, reason);
     }
 
     @Override
@@ -2259,6 +2619,11 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
                 .totalQuestionsAsked(schedule.getTotalQuestionsAsked())
                 .warningCount(schedule.getWarningCount())
                 .startedAt(schedule.getStartedAt())
+                .expiresAt(expiryOf(schedule))
+                .serverTime(LocalDateTime.now(ZoneOffset.UTC))
+                .completionReason(schedule.getCompletionReason() != null
+                        ? schedule.getCompletionReason().name()
+                        : null)
                 .interviewerName(schedule.getInterviewerName())
                 .build();
     }
@@ -2276,45 +2641,97 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
     @SchedulerLock(name = "enforceInterviewTimeouts", lockAtLeastFor = "PT2M", lockAtMostFor = "PT10M")
     @Transactional
     public void enforceInterviewTimeouts() {
-        // With a time limit set, that is the cutoff. With none, only an interview open for the abandonment period is
-        // closed, and that is a clean-up of sessions nobody is in, not a clock on a real interview.
-        LocalDateTime cutoff = maxDurationMinutes > 0
-                ? LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(maxDurationMinutes)
-                : LocalDateTime.now(java.time.ZoneOffset.UTC).minusHours(abandonedAfterHours);
-        List<CandidateInterviewSchedule> staleInterviews =
-                scheduleRepo.findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff);
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        int shortest = Math.max(0, maxDurationMinutes);
+        LocalDateTime cutoff = shortest > 0 ? nowUtc.minusMinutes(shortest) : nowUtc.minusHours(abandonedAfterHours);
+        // Fetch at the shortest limit, then apply each round's own limit before completing it.
+        List<CandidateInterviewSchedule> staleInterviews = scheduleRepo
+                .findByAttemptStatusAndStartedAtBefore(AttemptStatus.IN_PROGRESS, cutoff).stream()
+                .filter(s -> {
+                    int limit = limitMinutesFor(s);
+                    LocalDateTime own = limit > 0 ? nowUtc.minusMinutes(limit) : nowUtc.minusHours(abandonedAfterHours);
+                    return s.getStartedAt() != null && s.getStartedAt().isBefore(own);
+                })
+                .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
 
+        LocalDateTime nowBiz = businessSchedule != null ? businessSchedule.now() : nowUtc;
+        LocalDateTime assignedCutoff = nowBiz.minusHours(Math.max(1, abandonedAfterHours));
+        for (CandidateInterviewSchedule unanchored : scheduleRepo.findByAttemptStatusAndStartedAtIsNull(AttemptStatus.IN_PROGRESS)) {
+            if (unanchored.getAssignedAt() != null && unanchored.getAssignedAt().isBefore(assignedCutoff)) {
+                staleInterviews.add(unanchored);
+            }
+        }
+        List<Long> timedOutIds = new java.util.ArrayList<>();
         for (CandidateInterviewSchedule schedule : staleInterviews) {
             log.warn("Auto-completing stale interview {} (started at {})", schedule.getId(), schedule.getStartedAt());
-            schedule.setAttemptStatus(AttemptStatus.COMPLETED);
-            // The moment it was actually over, not the moment this sweep
-            // happened to notice.
-            //
-            // This stamped `now`, so the recorded length was however long the
-            // row sat unclosed — the sweep runs every five minutes, but an
-            // application restart or an overnight outage leaves it far longer.
-            // One real interview was recorded as 774 minutes: an hour of
-            // interview and twelve hours of nobody looking. The duration is
-            // read as "time in interview" on the result screen and summed
-            // across sittings, so a single stale row made the whole candidate
-            // look absurd.
-            schedule.setEndedAt(endOfActivity(schedule));
-            schedule.setCompletionReason(CompletionReason.TIMEOUT);
-            scheduleRepo.save(schedule);
-            advanceApplicationAfterInterview(schedule);
-
-            // Try to generate evaluation
-            try {
-                evaluationService.triggerEvaluationAsync(schedule.getId());
-            } catch (Exception e) {
-                log.error("Failed to trigger evaluation for timed-out interview {}", schedule.getId(), e);
+            LocalDateTime endedAt = endOfActivity(schedule);
+            int updated = scheduleRepo.markCompletedIfInProgress(
+                    schedule.getId(), endedAt, CompletionReason.TIMEOUT);
+            if (updated == 0) {
+                continue;
             }
+            advanceApplicationAfterInterview(schedule);
+            timedOutIds.add(schedule.getId());
 
             // Notify client if still connected
             messagingTemplate.convertAndSend(
                     "/topic/interview/" + schedule.getId() + "/response-complete",
                     Map.of("isComplete", true, "terminated", true, "reason", "Interview timed out")
             );
+        }
+
+        if (!timedOutIds.isEmpty()) {
+            Runnable triggerAll = () -> {
+                for (Long timedOutId : timedOutIds) {
+                    try {
+                        evaluationService.triggerEvaluationAsync(timedOutId);
+                    } catch (Exception e) {
+                        log.error("Failed to trigger evaluation for timed-out interview {}", timedOutId, e);
+                    }
+                }
+            };
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                triggerAll.run();
+                            }
+                        });
+            } else {
+                triggerAll.run();
+            }
+        }
+    }
+
+    /**
+     * Submits interviews whose candidate did not get back in within the reconnect window.
+     *
+     * <p>Runs every minute so an interview is closed shortly after its window ends rather than at the next
+     * five-minute sweep. The window counts from the page's last check-in (every 15 seconds while it is open), so a
+     * reload or a brief connection drop never comes close to it, and an interview that is still open is never
+     * touched. Closed the same way as a timed-out one, so the evaluation runs on what was answered.</p>
+     */
+    @Scheduled(fixedRate = 60000)
+    @SchedulerLock(name = "enforceReconnectWindow", lockAtLeastFor = "PT30S", lockAtMostFor = "PT5M")
+    @Transactional
+    public void enforceReconnectWindow() {
+        if (reconnectWindowMinutes <= 0) {
+            return;
+        }
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime cutoff = nowUtc.minusMinutes(reconnectWindowMinutes);
+        for (CandidateInterviewSchedule schedule : scheduleRepo
+                .findByAttemptStatusAndLastHeartbeatAtBefore(AttemptStatus.IN_PROGRESS, cutoff)) {
+            log.warn("Submitting interview {}: candidate not back within {} minutes (last seen {})",
+                    schedule.getId(), reconnectWindowMinutes, schedule.getLastHeartbeatAt());
+            finalizeTimedOutInterview(schedule);
+            // If the page is somehow still listening, tell it the interview is over.
+            messagingTemplate.convertAndSend(
+                    "/topic/interview/" + schedule.getId() + "/response-complete",
+                    Map.of("isComplete", true, "terminated", true,
+                            "reason", "Interview submitted: you were disconnected for over "
+                                    + reconnectWindowMinutes + " minutes"));
         }
     }
 

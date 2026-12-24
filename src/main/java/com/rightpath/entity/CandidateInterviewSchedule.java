@@ -104,7 +104,7 @@ public class CandidateInterviewSchedule {
 	private InterviewPhase currentPhase = InterviewPhase.INTRODUCTION;
 
 	/**
-	 * Which interview this is — L2 technical or L3 behavioural.
+	 * Which interview this is — L2 technical, L3 advanced technical or L4 managerial.
 	 *
 	 * <p>Null on every schedule created before rounds existed. Read it through
 	 * {@link #getEffectiveRound()} rather than directly: those rows are technical
@@ -165,6 +165,14 @@ public class CandidateInterviewSchedule {
 	@Column(length = 36)
 	private String activeSessionId;
 
+	/**
+	 * The last time the candidate's open interview page checked in (UTC), renewed every 15 seconds while it is
+	 * open. How long ago it was is how long the candidate has been disconnected: past the reconnect window the
+	 * interview is submitted as it stands. Null until the first check-in, and on interviews that began before this
+	 * existed, which are left to the long abandoned-interview sweep.
+	 */
+	private LocalDateTime lastHeartbeatAt;
+
 	@Builder.Default
 	private int warningCount = 0;
 
@@ -221,6 +229,13 @@ public class CandidateInterviewSchedule {
 	 */
 	@Column(columnDefinition = "TEXT")
 	private String deleteReason;
+
+	/** Timestamp when this L2 interview profile/result was pushed to StrengthOut. */
+	private LocalDateTime movedToStrengthOutAt;
+
+	/** Candidate profile UUID returned by StrengthOut upon sync. */
+	@Column(name = "strengthout_candidate_id", length = 64)
+	private String strengthOutCandidateId;
 
 	/** True while this result still counts. */
 	public boolean isDeleted() {

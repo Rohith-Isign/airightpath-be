@@ -2,6 +2,7 @@ package com.rightpath.service.impl;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.Optional;
 
 import org.apache.tika.Tika;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -118,6 +119,23 @@ public class ResumeServiceImpl implements ResumeService {
 			}
 		}
 		return getResumeForDownload(email);
+	}
+
+	@Override
+	public Optional<ResumeDownload> getResumeForJobApplication(String email, String jobPrefix) {
+		if (email == null || email.isBlank() || jobPrefix == null || jobPrefix.isBlank()) {
+			return Optional.empty();
+		}
+		return applicationForCandidateRepository.findByJobPost_JobPrefixAndUser_Email(jobPrefix, email)
+				.filter(application -> application.getResumeData() != null && application.getResumeData().length > 0)
+				.map(application -> new ResumeDownload(
+						application.getResumeData(),
+						application.getResumeFileName() != null && !application.getResumeFileName().isBlank()
+								? application.getResumeFileName()
+								: "resume",
+						application.getContentType() != null && !application.getContentType().isBlank()
+								? application.getContentType()
+								: MediaType.APPLICATION_OCTET_STREAM_VALUE));
 	}
 
 	@Override

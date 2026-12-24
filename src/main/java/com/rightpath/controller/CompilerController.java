@@ -56,6 +56,14 @@ public class CompilerController {
 	private CodeSubmissionRepository codeSubmissionRepository;
 
 	/**
+	 * Coding results are L1 results. Candidates hold COMPILER_RESULTS_READ, and these endpoints took any email:
+	 * one candidate could read another's code and scores. Now the per-job endpoints allow staff, or the candidate
+	 * themselves once L1 is released to them; the rest are staff only (no candidate screen uses them).
+	 */
+	@Autowired
+	private com.rightpath.service.learning.ResultVisibilityGuard resultGuard;
+
+	/**
 	 * Executes submitted code with optional test cases or custom input.
 	 * 
 	 * @param dto Code submission request containing: - Language (Java, Python,
@@ -138,7 +146,9 @@ public class CompilerController {
 	@GetMapping("/results/{userEmail}/{language}")
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
 	public ResponseEntity<List<CodeSubmissionResponseDTO>> getResultsByUserAndLanguage(@PathVariable String userEmail,
-			@PathVariable String language) {
+			@PathVariable String language,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireStaff(authentication);
 
 		log.info("Fetching submissions for user: {} in language: {}", userEmail, language);
 		List<CodeSubmission> submissions = compilerService.getSubmissionsByUserAndLanguage(userEmail, language);
@@ -152,7 +162,9 @@ public class CompilerController {
 	@GetMapping("/results")
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
 	public ResponseEntity<List<CodeSubmissionResponseDTO>> getResultsByEmailAndJobPrefix(@RequestParam String userEmail,
-			@RequestParam String jobPrefix) {
+			@RequestParam String jobPrefix,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireVisible(authentication, userEmail, jobPrefix, com.rightpath.enums.ResultLevel.L1);
 
 		log.info("Fetching latest submissions for user: {} and jobPrefix: {}", userEmail, jobPrefix);
 
@@ -176,7 +188,9 @@ public class CompilerController {
 	@GetMapping("/results/{userEmail}/question/{questionId}")
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
 	public ResponseEntity<List<CodeSubmissionResponseDTO>> getResultsByUserAndQuestion(@PathVariable String userEmail,
-			@PathVariable String questionId) {
+			@PathVariable String questionId,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireStaff(authentication);
 
 		log.info("Fetching submissions for user: {} and question: {}", userEmail, questionId);
 		List<CodeSubmission> submissions = compilerService.getSubmissionsByUserAndQuestion(userEmail, questionId);
@@ -197,7 +211,9 @@ public class CompilerController {
 	@GetMapping("/results/{userEmail}/passed/{passed}")
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
 	public ResponseEntity<List<CodeSubmissionResponseDTO>> getSubmissionsByPassStatus(@PathVariable String userEmail,
-			@PathVariable Boolean passed) {
+			@PathVariable Boolean passed,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireStaff(authentication);
 
 		log.info("Fetching {} submissions for user: {}", passed ? "passed" : "failed", userEmail);
 		List<CodeSubmissionResponseDTO> results = compilerService.getSubmissionsByPassStatus(userEmail, passed);
@@ -224,7 +240,9 @@ public class CompilerController {
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
 	public ResponseEntity<List<CodeSubmissionResponseDTO>> filterSubmissions(@PathVariable String userEmail,
 			@RequestParam(required = false) Boolean passed, @RequestParam(required = false) String questionId,
-			@RequestParam(required = false) String language) {
+			@RequestParam(required = false) String language,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireStaff(authentication);
 
 		log.info("Filtering submissions for user: {} with params - passed: {}, questionId: {}, language: {}", userEmail,
 				passed, questionId, language);
@@ -294,7 +312,9 @@ public class CompilerController {
 
 	@GetMapping("/results/by-job-prefix")
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
-	public ResponseEntity<List<CodeSubmissionResponseDTO>> getResultsByJobPrefix(@RequestParam String jobPrefix) {
+	public ResponseEntity<List<CodeSubmissionResponseDTO>> getResultsByJobPrefix(@RequestParam String jobPrefix,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireStaff(authentication);
 		log.info("Fetching all latest submissions for jobPrefix: {}", jobPrefix);
 		List<CodeSubmission> submissions = codeSubmissionRepository.findLatestSubmissionsByJobPrefix(jobPrefix);
 		List<CodeSubmissionResponseDTO> response = mapSubmissionsToDTOs(submissions);
@@ -304,7 +324,9 @@ public class CompilerController {
 	@GetMapping("/results/code")
 	@PreAuthorize("hasAuthority('COMPILER_RESULTS_READ')")
 	public ResponseEntity<CodeSubmissionResponseDTO> getLatestCodeByEmailJobPrefixAndQuestion(
-			@RequestParam String userEmail, @RequestParam String jobPrefix, @RequestParam String questionId) {
+			@RequestParam String userEmail, @RequestParam String jobPrefix, @RequestParam String questionId,
+			org.springframework.security.core.Authentication authentication) {
+		resultGuard.requireVisible(authentication, userEmail, jobPrefix, com.rightpath.enums.ResultLevel.L1);
 
 		log.info("Fetching latest code for user: {}, jobPrefix: {}, questionId: {}", userEmail, jobPrefix, questionId);
 

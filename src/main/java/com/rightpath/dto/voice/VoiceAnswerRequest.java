@@ -31,6 +31,9 @@ public class VoiceAnswerRequest {
     /** The id the window was given when it opened the interview; an answer from a replaced window is refused. */
     private String sessionId;
 
+    /** Client-generated idempotency key per candidate turn so WebSocket retries cannot duplicate submissions. */
+    private String clientTurnId;
+
     @Data
     @NoArgsConstructor
     @AllArgsConstructor

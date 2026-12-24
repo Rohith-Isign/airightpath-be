@@ -48,7 +48,7 @@ public class JobPrompt {
 	 * <p>Hibernate maps a Java enum to a native MySQL {@code ENUM(...)} listing
 	 * the constants that existed when the table was created, and
 	 * {@code ddl-auto: update} never alters an existing column definition. So
-	 * adding {@code INTERVIEW_L2_TECHNICAL} and {@code INTERVIEW_L3_BEHAVIORAL}
+	 * adding {@code INTERVIEW_L2_TECHNICAL} and {@code INTERVIEW_L3_ADVANCED_TECHNICAL}
 	 * to {@link PromptType} left the column still spelling out
 	 * {@code ('APTITUDE','CODING','INTERVIEW')}: saving a round prompt was
 	 * rejected by the database and answered 500, so those prompts could never

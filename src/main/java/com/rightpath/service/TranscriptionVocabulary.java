@@ -19,12 +19,8 @@ import com.rightpath.util.PromptPlaceholderResolver;
 import com.rightpath.util.TechVocabulary;
 
 /**
- * The hint given to the speech model with every chunk of an interview: the candidate's name and the technical terms
- * they are likely to say, so it spells them as they are written ("PostgreSQL", not "post gress").
- *
- * <p>The terms come from the job's skills, the job description and the resume (worked out once per interview), and
- * from the question being answered (looked up again as the questions change), which is where most of the words of an
- * answer come from. The speech model reads only the end of a long hint, so the question's terms are put last.</p>
+ * A short spelling reference for technical terms, prioritizing the current question.
+ * Long resume/skill inventories can be echoed as words the candidate never spoke.
  */
 @Component
 public class TranscriptionVocabulary {
@@ -32,7 +28,8 @@ public class TranscriptionVocabulary {
     private static final Logger log = LoggerFactory.getLogger(TranscriptionVocabulary.class);
 
     /** The speech model reads about the last 224 tokens of its hint; this keeps well inside that. */
-    private static final int MAX_HINT_CHARS = 700;
+    private static final int MAX_HINT_CHARS = 200;
+    private static final int MAX_HINT_TERMS = 6;
 
     /** How long the question's terms are reused before the question is looked up again. */
     private static final long QUESTION_TTL_MS = 8_000;
@@ -40,7 +37,6 @@ public class TranscriptionVocabulary {
     private final CandidateInterviewScheduleRepository scheduleRepo;
     private final VoiceConversationEntryRepository entryRepository;
     private final PromptPlaceholderResolver placeholderResolver;
-    private final CandidateNameResolver nameResolver;
 
     private final Map<Long, Set<String>> jobTerms = new ConcurrentHashMap<>();
     private final Map<Long, CachedQuestion> questionTerms = new ConcurrentHashMap<>();
@@ -54,7 +50,6 @@ public class TranscriptionVocabulary {
         this.scheduleRepo = scheduleRepo;
         this.entryRepository = entryRepository;
         this.placeholderResolver = placeholderResolver;
-        this.nameResolver = nameResolver;
     }
 
     /** The hint for a chunk of this interview, or null when there is nothing to hint. */
@@ -62,36 +57,41 @@ public class TranscriptionVocabulary {
         if (scheduleId == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder();
-        nameResolver.forInterview(scheduleId).ifPresent(name -> sb.append("The speaker's name is ").append(name)
-                .append(". "));
-        Set<String> terms = new LinkedHashSet<>(jobTerms(scheduleId));
-        Set<String> fromQuestion = questionTerms(scheduleId);
-        terms.removeAll(fromQuestion);
-        terms.addAll(fromQuestion); // last, where the model pays most attention
-        if (!terms.isEmpty()) {
-            String list = String.join(", ", terms);
-            int room = MAX_HINT_CHARS - sb.length() - 40;
-            if (list.length() > room && room > 0) {
-                // Keep the end of the list: the question's terms are there.
-                list = list.substring(list.length() - room);
-                list = list.substring(list.indexOf(", ") + 2);
-            }
-            sb.append("A technical interview answer mentioning ").append(list).append('.');
-        }
-        String hint = sb.toString().trim();
-        return hint.isEmpty() ? null : hint;
+        // The question's vocabulary comes first; never feed the recognizer an entire resume/skill list.
+        Set<String> terms = new LinkedHashSet<>(questionTerms(scheduleId));
+        terms.addAll(jobTerms(scheduleId));
+        return spellingHint(terms);
     }
 
-    /** Whether a transcript is only the hint said back, which the model does on a silent or very quiet chunk. */
-    public static boolean echoesHint(String transcript, String hint) {
-        if (transcript == null || hint == null) {
-            return false;
+    static String spellingHint(Set<String> terms) {
+        String prefix = "Spelling reference: ";
+        StringBuilder hint = new StringBuilder(prefix);
+        int included = 0;
+        Set<String> seen = new LinkedHashSet<>();
+        for (String term : terms) {
+            String word = term.strip();
+            if (word.isEmpty() || !seen.add(word.toLowerCase(java.util.Locale.ROOT))) continue;
+            String next = (included > 0 ? ", " : "") + word;
+            if (hint.length() + next.length() > MAX_HINT_CHARS) continue;
+            hint.append(next);
+            if (++included >= MAX_HINT_TERMS) break;
         }
-        String t = transcript.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
-        String h = hint.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
-        return t.split(" ").length >= 2 && h.contains(t)
-                || t.startsWith("a technical interview answer mentioning");
+        return included == 0 ? null : hint.toString();
+    }
+
+    /** Suspected prompt leakage: re-decode the audio without a hint, rather than deleting spoken words. */
+    public static boolean echoesHint(String transcript, String hint) {
+        if (transcript == null || hint == null) return false;
+        String text = transcript.toLowerCase(java.util.Locale.ROOT);
+        if (text.contains("spelling reference:") || text.contains("speaker's name is")
+                || text.contains("a technical interview answer mentioning")) return true;
+        String normalizedHint = " " + hint.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim() + " ";
+        long listedTerms = java.util.Arrays.stream(text.split("[,;]"))
+                .map(t -> t.replaceAll("[^a-z0-9]+", " ").trim())
+                .filter(t -> !t.isEmpty() && normalizedHint.contains(" " + t + " "))
+                .count();
+        // "Spring Boot" or "dependency injection" by themselves can be real short answers.
+        return listedTerms >= 3;
     }
 
     private Set<String> jobTerms(Long scheduleId) {

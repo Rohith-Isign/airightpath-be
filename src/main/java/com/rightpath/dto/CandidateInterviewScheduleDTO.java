@@ -93,7 +93,7 @@ public class CandidateInterviewScheduleDTO {
 	    private LocalDate questionsToDate;
 
 	/**
-	 * Which interview this was — {@code L2_TECHNICAL} or {@code L3_BEHAVIORAL}.
+	 * Which interview this was — {@code L2_TECHNICAL}, {@code L3_ADVANCED_TECHNICAL} or {@code L4_MANAGERIAL}.
 	 *
 	 * <p>Always populated, including for schedules written before the column
 	 * existed: those read as the default round rather than null, so a results
@@ -115,6 +115,8 @@ public class CandidateInterviewScheduleDTO {
 	private LocalDateTime deletedAt;
 	private String deletedBy;
 	private String deleteReason;
+	private LocalDateTime movedToStrengthOutAt;
+	private String strengthOutCandidateId;
 
 	public CandidateInterviewScheduleDTO(CandidateInterviewSchedule entity) {
 		this.round = entity.getEffectiveRound().name();
@@ -142,6 +144,8 @@ public class CandidateInterviewScheduleDTO {
 		this.deletedAt = entity.getDeletedAt();
 		this.deletedBy = entity.getDeletedBy();
 		this.deleteReason = entity.getDeleteReason();
+		this.movedToStrengthOutAt = entity.getMovedToStrengthOutAt();
+		this.strengthOutCandidateId = entity.getStrengthOutCandidateId();
 	}
 
 	/**

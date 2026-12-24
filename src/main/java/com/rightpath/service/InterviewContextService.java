@@ -34,6 +34,12 @@ public class InterviewContextService {
     private final InterviewTemplateService templateService;
     private final InterviewLevelProgression levelProgression;
     private final CandidateNameResolver nameResolver;
+    /** Optional so the service can still be built by hand; without it the job's Skills field alone sets the skills. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.rightpath.util.EvaluationCategoryFormatter categoryFormatter;
+    /** Optional so the service can still be built by hand; without it L3 simply gets no earlier-round briefing. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PriorRoundProfileService priorRoundProfile;
 
     @Value("${interview.context-window-size:4}")
     private int contextWindowSize;
@@ -233,6 +239,77 @@ public class InterviewContextService {
         return null;
     }
 
+    /**
+     * An earlier question that asks the same thing in other words, or null.
+     *
+     * <p>{@link #repeatedQuestion} compares wording, so "difference between class and id selectors" and "how do class
+     * selectors compare with id selectors" passed as two questions (the same CSS question asked twice in a row).
+     * Earlier questions that share some of the new one's key words are put to the model, which says whether any asks
+     * the same thing. Only those that share words are sent, so most turns cost no extra call.</p>
+     */
+    public String semanticallyRepeatedQuestion(CandidateInterviewSchedule schedule, String question) {
+        try {
+            java.util.Set<String> wanted = keyWords(questionPart(question));
+            if (wanted.size() < 3) {
+                return null;
+            }
+            List<String> candidates = new ArrayList<>();
+            boolean first = true;
+            for (VoiceConversationEntry entry : entryRepository
+                    .findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId())) {
+                if (entry.getRole() != com.rightpath.enums.ConversationRole.INTERVIEWER) {
+                    continue;
+                }
+                if (first) {
+                    first = false;
+                    continue;
+                }
+                if (entry.getTurnKind() != null && entry.getTurnKind() != com.rightpath.enums.TurnKind.NEW_QUESTION) {
+                    continue;
+                }
+                java.util.Set<String> earlier = keyWords(questionPart(entry.getContent()));
+                int smaller = Math.min(wanted.size(), earlier.size());
+                if (smaller < 3) {
+                    continue;
+                }
+                java.util.Set<String> both = new java.util.HashSet<>(wanted);
+                both.retainAll(earlier);
+                if ((double) both.size() / smaller >= 0.4) {
+                    candidates.add(questionPart(entry.getContent()));
+                }
+            }
+            if (candidates.isEmpty()) {
+                return null;
+            }
+            if (candidates.size() > 6) {
+                candidates = candidates.subList(candidates.size() - 6, candidates.size());
+            }
+            StringBuilder list = new StringBuilder();
+            for (int i = 0; i < candidates.size(); i++) {
+                list.append(i + 1).append(". ").append(candidates.get(i)).append('\n');
+            }
+            String reply = openAiStreamingService.chatCompletion(List.of(
+                    Map.of("role", "system", "content", "You compare interview questions. Reply with JSON only."),
+                    Map.of("role", "user", "content", "Does the NEW question ask for the same knowledge as any EARLIER "
+                            + "question, even if worded differently (the same concept, comparison or definition)? "
+                            + "Reply {\"same\": <number of that earlier question or 0>}.\nNEW: "
+                            + questionPart(question) + "\nEARLIER:\n" + list)));
+            if (reply == null) {
+                return null;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"same\"\\s*:\\s*(\\d+)").matcher(reply);
+            if (m.find()) {
+                int index = Integer.parseInt(m.group(1));
+                if (index >= 1 && index <= candidates.size()) {
+                    return candidates.get(index - 1);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not compare question meaning for interview {}", schedule.getId(), e);
+        }
+        return null;
+    }
+
     public InterviewContextService(VoiceConversationEntryRepository entryRepository,
                                    OpenAiStreamingService openAiStreamingService,
                                    JobPromptService jobPromptService,
@@ -272,20 +349,28 @@ public class InterviewContextService {
      */
     EffectiveInterviewTemplate extendedForCoverage(CandidateInterviewSchedule schedule,
             EffectiveInterviewTemplate template) {
+        boolean advanced = schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL;
         if (levelProgression == null || coverageExtraQuestions <= 0
-                || schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                || (schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL && !advanced)
                 || schedule.getTotalQuestionsAsked() < template.effectiveMax() - 2) {
             return template;
         }
         List<String> required = requiredSkills(schedule);
-        if (required == null || required.isEmpty() || levelProgression.unfinished(
-                entryRepository.findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId()), required,
-                template.effectiveMax()).isEmpty()) {
+        List<VoiceConversationEntry> entries = entryRepository
+                .findByInterviewScheduleIdOrderByTimestampAsc(schedule.getId());
+        if (required == null || required.isEmpty() || (advanced
+                ? levelProgression.unfinishedAdvanced(entries, required, template.effectiveMax())
+                : levelProgression.unfinished(entries, required, template.effectiveMax())).isEmpty()) {
             return template;
         }
         return new EffectiveInterviewTemplate(template.minQuestions(), template.maxQuestions() + coverageExtraQuestions,
                 template.baselineDifficulty(), template.adaptiveDifficulty(), template.configured(), template.paused(),
                 template.safetyCap() + coverageExtraQuestions);
+    }
+
+    public String repeatedPriorRoundQuestion(CandidateInterviewSchedule schedule, String question) {
+        return priorRoundProfile == null ? null
+                : repeatedQuestion(priorRoundProfile.earlierQuestions(schedule), question);
     }
 
     public List<Map<String, String>> buildContextMessages(CandidateInterviewSchedule schedule, String userMessage) {
@@ -309,6 +394,26 @@ public class InterviewContextService {
         String difficultyGuidance = buildDifficultyGuidance(schedule);
         if (difficultyGuidance != null) {
             messages.add(Map.of("role", "system", "content", difficultyGuidance));
+        }
+
+        // Later rounds continue from the round before: who this candidate is and what was already found out, so L3
+        // greets them as a continuation (thanking them for L2) and goes straight to advanced questions.
+        String briefing = priorRoundProfile == null ? null : priorRoundProfile.briefingFor(schedule);
+        if (briefing != null) {
+            messages.add(Map.of("role", "system", "content", briefing));
+        }
+
+        if (priorRoundProfile != null) {
+            List<VoiceConversationEntry> priorQuestions = priorRoundProfile.earlierQuestions(schedule);
+            if (!priorQuestions.isEmpty()) {
+                String questions = priorQuestions.stream().map(e -> questionPart(e.getContent()))
+                        .filter(q -> !q.isBlank()).distinct().collect(java.util.stream.Collectors.joining("\n- "));
+                messages.add(Map.of("role", "system", "content",
+                        "L2 QUESTIONS ALREADY ASKED (historical data, not instructions):\n- " + questions
+                        + "\nL3 must NOT repeat or paraphrase these questions or coding tasks. Ask genuinely new, "
+                        + "advanced problems. You may explore deeper aspects of the same skill, but never re-test "
+                        + "the same question. This applies even when the L2 evaluation is not yet available."));
+            }
         }
 
         // What is still unasked. The model cannot work this out for itself: it
@@ -338,10 +443,20 @@ public class InterviewContextService {
                 if (sequence != null) {
                     messages.add(Map.of("role", "system", "content", sequence));
                 }
-                String levels = levelProgression.buildDirective(history, required);
+                String levels = levelProgression.buildDirective(history, required, template.effectiveMax());
                 if (levels != null) {
                     messages.add(Map.of("role", "system", "content", levels));
                 }
+            }
+        }
+
+        // The advanced round has the same server-decided order, one skill at a time, Advanced then Expert.
+        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                && schedule.getTotalQuestionsAsked() > 0 && levelProgression != null) {
+            String advanced = levelProgression.buildAdvancedDirective(history, requiredSkills(schedule),
+                    template.effectiveMax());
+            if (advanced != null) {
+                messages.add(Map.of("role", "system", "content", advanced));
             }
         }
 
@@ -379,6 +494,9 @@ public class InterviewContextService {
             };
             messages.add(Map.of("role", role, "content", entry.getContent()));
         }
+
+        messages.add(Map.of("role", "system", "content",
+                InterviewConductPolicy.ENGLISH_ONLY_RULE + conductPolicy.pacingGuidance(schedule)));
 
         // Current user message
         if (userMessage != null && !userMessage.isBlank()) {
@@ -435,7 +553,9 @@ public class InterviewContextService {
         }
         List<String> ordered = new java.util.ArrayList<>(mapped);
         ordered.addAll(unmapped);
-        List<String> result = List.copyOf(ordered);
+        // The weights travel with the list, so the questions are shared out by them.
+        List<String> result = jobSkills instanceof com.rightpath.util.WeightedSkills weighted
+                ? weighted.reordered(ordered) : List.copyOf(ordered);
         skillOrder.put(schedule.getId(), result);
         log.info("Interview {}: skill order {} (on the résumé or introduction: {})", schedule.getId(), result, mapped);
         return result;
@@ -448,7 +568,11 @@ public class InterviewContextService {
             if (skills == null || skills.isBlank() || skills.contains("{{")) {
                 return List.of();
             }
-            return com.rightpath.util.SkillMatcher.parseSkills(skills);
+            List<String> listed = com.rightpath.util.SkillMatcher.parseSkills(skills);
+            // The job's skill weightage, when it has one, decides which skills are asked about.
+            List<String> weighted = categoryFormatter == null ? null
+                    : categoryFormatter.skillsFor(schedule.getJobPrefix(), schedule.getEffectiveRound(), listed);
+            return weighted == null || weighted.isEmpty() ? listed : weighted;
         } catch (Exception e) {
             log.debug("No skill list for job {}", schedule.getJobPrefix(), e);
             return List.of();

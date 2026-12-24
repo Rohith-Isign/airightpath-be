@@ -36,6 +36,7 @@ public class JobPromptController {
     private final JobPromptService jobPromptService;
     private final EvaluationCategoryRepository evaluationCategoryRepository;
     private final EvaluationCategoryFormatter categoryFormatter;
+    private final com.rightpath.repository.JobPostRepository jobPostRepository;
     private final InterviewTemplateService templateService;
     private final com.rightpath.service.JobPromptCopyService copyService;
     private final com.rightpath.service.DefaultPrompts defaultPrompts;
@@ -168,14 +169,29 @@ public class JobPromptController {
         // come from the page cannot store a list that no longer means "percent of the score".
         double totalWeight = request.getCategories().stream()
                 .mapToDouble(EvaluationCategorySaveRequest.CategoryItem::getWeight).sum();
-        boolean negative = request.getCategories().stream().anyMatch(c -> c.getWeight() < 0);
+        boolean invalidWeight = request.getCategories().stream().anyMatch(c -> !Double.isFinite(c.getWeight()) || c.getWeight() < 0 || c.getWeight() > 100);
         // An empty list for a round is not a list of weights, it is how the console removes the round's own list so it
         // is scored on the shared one again. It has no weights to total, so the rule below is for a list that exists.
         boolean clearingRoundOverride = round != null && request.getCategories().isEmpty();
-        if (!clearingRoundOverride && (negative || Math.abs(totalWeight - 100.0) > 0.01)) {
+        if (!clearingRoundOverride && (invalidWeight || Math.abs(totalWeight - 100.0) > 0.01)) {
             log.warn("Evaluation categories for job {} rejected: weights total {}", jobPrefix, totalWeight);
-            throw new IllegalArgumentException("Category weights must be zero or more and total exactly 100; they total "
+            throw new IllegalArgumentException("Category weights must be between 0 and 100 and total exactly 100; they total "
                     + totalWeight + ".");
+        }
+
+        // The job's skills decide what is asked, so a skill weightage for the shared list or a technical round must
+        // name exactly those skills. A round override may change the weights, never which skills are asked.
+        if (!clearingRoundOverride && (round == null || round.isTechnical())) {
+            String problem = EvaluationCategoryFormatter.skillWeightageProblem(
+                    request.getCategories().stream().map(EvaluationCategorySaveRequest.CategoryItem::getCategoryName)
+                            .toList(),
+                    jobPostRepository.findByJobPrefix(jobPrefix)
+                            .map(job -> com.rightpath.util.SkillMatcher.parseSkills(job.getKeySkills()))
+                            .orElse(List.of()));
+            if (problem != null) {
+                log.warn("Evaluation categories for job {} rejected: {}", jobPrefix, problem);
+                throw new IllegalArgumentException(problem);
+            }
         }
 
         // Scoped to the round being edited. Reading every row and deleting

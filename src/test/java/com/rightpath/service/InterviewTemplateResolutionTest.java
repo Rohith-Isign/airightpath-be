@@ -70,12 +70,12 @@ class InterviewTemplateResolutionTest {
     void fallbackIsPerFieldNotPerRow() {
         storedTemplate(InterviewTemplate.builder()
                 .jobPrefix(JOB)
-                .round(InterviewRound.L3_BEHAVIORAL)
+                .round(InterviewRound.L4_MANAGERIAL)
                 .baselineDifficulty(InterviewDifficulty.ADVANCED)
                 .adaptiveDifficulty(true)
                 .build());
 
-        EffectiveInterviewTemplate resolved = service.resolve(JOB, InterviewRound.L3_BEHAVIORAL);
+        EffectiveInterviewTemplate resolved = service.resolve(JOB, InterviewRound.L4_MANAGERIAL);
 
         assertThat(resolved.baselineDifficulty()).isEqualTo(InterviewDifficulty.ADVANCED);
         assertThat(resolved.minQuestions()).isEqualTo(DEFAULT_MIN);

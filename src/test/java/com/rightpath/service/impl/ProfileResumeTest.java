@@ -2,8 +2,11 @@ package com.rightpath.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -19,6 +22,7 @@ import org.springframework.mock.web.MockMultipartFile;
 
 import com.rightpath.dto.ResumeDownload;
 import com.rightpath.entity.CandidateProfileResume;
+import com.rightpath.entity.JobApplicationForCandidate;
 import com.rightpath.repository.CandidateProfileResumeRepository;
 import com.rightpath.repository.JobApplicationForCandidateRepository;
 
@@ -59,5 +63,34 @@ class ProfileResumeTest {
 
         assertEquals("cv.pdf", download.fileName());
         assertArrayEquals(new byte[] { 9 }, download.data());
+    }
+
+    @Test
+    void jobScopedResumeDoesNotFallBackToAnotherApplication() {
+        when(applications.findByJobPost_JobPrefixAndUser_Email("JOB-A", "a@x.com")).thenReturn(Optional.empty());
+
+        assertTrue(service.getResumeForJobApplication("a@x.com", "JOB-A").isEmpty());
+
+        verify(applications, never()).findResumeBearingApplicationsByEmail(any());
+        verifyNoInteractions(profiles);
+    }
+
+    @Test
+    void jobScopedResumeComesFromTheMatchingApplication() {
+        byte[] expectedData = { 1, 2, 3 };
+        JobApplicationForCandidate application = JobApplicationForCandidate.builder()
+                .resumeData(expectedData)
+                .resumeFileName("job-a.pdf")
+                .contentType("application/pdf")
+                .build();
+        when(applications.findByJobPost_JobPrefixAndUser_Email("JOB-A", "a@x.com"))
+                .thenReturn(Optional.of(application));
+
+        ResumeDownload download = service.getResumeForJobApplication("a@x.com", "JOB-A").orElseThrow();
+
+        assertEquals("job-a.pdf", download.fileName());
+        assertArrayEquals(expectedData, download.data());
+        verify(applications, never()).findResumeBearingApplicationsByEmail(any());
+        verifyNoInteractions(profiles);
     }
 }

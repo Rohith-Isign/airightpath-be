@@ -46,8 +46,10 @@ public class DefaultPrompts {
         load(PromptType.CODING, null, "coding.txt");
         load(PromptType.INTERVIEW_L2_TECHNICAL, PromptStage.START, "interview-l2-start.txt");
         load(PromptType.INTERVIEW_L2_TECHNICAL, PromptStage.SUMMARY, "interview-l2-summary.txt");
-        load(PromptType.INTERVIEW_L3_BEHAVIORAL, PromptStage.START, "interview-l3-start.txt");
-        load(PromptType.INTERVIEW_L3_BEHAVIORAL, PromptStage.SUMMARY, "interview-l3-summary.txt");
+        load(PromptType.INTERVIEW_L3_ADVANCED_TECHNICAL, PromptStage.START, "interview-l3-start.txt");
+        load(PromptType.INTERVIEW_L3_ADVANCED_TECHNICAL, PromptStage.SUMMARY, "interview-l3-summary.txt");
+        load(PromptType.INTERVIEW_L4_MANAGERIAL, PromptStage.START, "interview-l4-start.txt");
+        load(PromptType.INTERVIEW_L4_MANAGERIAL, PromptStage.SUMMARY, "interview-l4-summary.txt");
     }
 
     /** The built-in prompt for a slot, if there is one. */

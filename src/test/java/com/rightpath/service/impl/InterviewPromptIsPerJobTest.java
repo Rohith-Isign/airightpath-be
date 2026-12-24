@@ -90,18 +90,21 @@ class InterviewPromptIsPerJobTest {
         nothingConfigured();
 
         String l2 = service.getInterviewPrompt(JOB, InterviewRound.L2_TECHNICAL, PromptStage.START);
-        String l3 = service.getInterviewPrompt(JOB, InterviewRound.L3_BEHAVIORAL, PromptStage.START);
+        String l3 = service.getInterviewPrompt(JOB, InterviewRound.L3_ADVANCED_TECHNICAL, PromptStage.START);
+        String l4 = service.getInterviewPrompt(JOB, InterviewRound.L4_MANAGERIAL, PromptStage.START);
 
         assertTrue(l2.toLowerCase().contains("l2 technical"), l2);
-        assertTrue(l3.toLowerCase().contains("l3 behavio"), l3);
-        assertTrue(!l3.toLowerCase().contains("conducting an l2 technical interview"), "the behavioural round must not get the technical prompt");
+        assertTrue(l3.toLowerCase().contains("l3 advanced technical"), l3);
+        assertTrue(l4.toLowerCase().contains("l4 managerial"), l4);
+        assertTrue(!l3.toLowerCase().contains("conducting an l2 technical interview"), "L3 must not get the L2 prompt");
+        assertTrue(!l4.toLowerCase().contains("conducting an l2 technical interview"), "L4 must not get the technical prompt");
     }
 
     @Test
     void aMissingSummaryPromptAlsoGetsTheRoundsDefault() {
         nothingConfigured();
 
-        String summary = service.getInterviewPrompt(JOB, InterviewRound.L3_BEHAVIORAL, PromptStage.SUMMARY);
+        String summary = service.getInterviewPrompt(JOB, InterviewRound.L4_MANAGERIAL, PromptStage.SUMMARY);
 
         assertTrue(summary != null && summary.contains("working behaviour"), summary);
     }
@@ -118,16 +121,30 @@ class InterviewPromptIsPerJobTest {
     }
 
     @Test
-    void aRoundWithNoPromptOfItsOwnUsesTheSharedOneBeforeAnyDefault() {
+    void l2WithNoPromptOfItsOwnUsesTheSharedOneBeforeAnyDefault() {
         // What a job configured before rounds existed has, and the reason the
         // console offers an "Interview (shared)" tab beside the per-round ones.
         when(promptRepository.findByJobPrefixAndPromptTypeAndPromptStage(
-                JOB, PromptType.INTERVIEW_L3_BEHAVIORAL, PromptStage.START))
+                JOB, PromptType.INTERVIEW_L2_TECHNICAL, PromptStage.START))
                 .thenReturn(Optional.empty());
         configured(PromptType.INTERVIEW, PromptStage.START, "shared script");
 
         assertEquals("shared script",
-                service.getInterviewPrompt(JOB, InterviewRound.L3_BEHAVIORAL, PromptStage.START));
+                service.getInterviewPrompt(JOB, InterviewRound.L2_TECHNICAL, PromptStage.START));
+    }
+
+    @Test
+    void l3AndL4NeverInheritTheSharedTechnicalScreenPrompt() {
+        // The shared prompt is the L2-era technical screen: given to L3 it would repeat L2, given to L4 it would
+        // make the managerial round technical. They fall through to their own defaults instead.
+        for (InterviewRound round : new InterviewRound[] {
+                InterviewRound.L3_ADVANCED_TECHNICAL, InterviewRound.L4_MANAGERIAL }) {
+            when(promptRepository.findByJobPrefixAndPromptTypeAndPromptStage(
+                    JOB, round.getPromptType(), PromptStage.START)).thenReturn(Optional.empty());
+            configured(PromptType.INTERVIEW, PromptStage.START, "shared script");
+
+            assertTrue(!"shared script".equals(service.getInterviewPrompt(JOB, round, PromptStage.START)), round.name());
+        }
     }
 
     @Test

@@ -79,6 +79,50 @@ public class InterviewConductPolicy {
     @Value("${interview.rephrase.max-per-question:1}")
     private int maxRephrasesPerQuestion;
 
+
+    /** L2's target guides the conversation; it is never a submission deadline. */
+    @Value("${interview.l2.max-duration-minutes:90}")
+    private int l2TargetMinutes = 90;
+
+    public boolean isL2WindingDown(CandidateInterviewSchedule schedule) {
+        return l2ElapsedMinutes(schedule) >= Math.min(60, Math.max(1, l2TargetMinutes - 30));
+    }
+
+    public boolean isL2ClosingDue(CandidateInterviewSchedule schedule) {
+        return l2ElapsedMinutes(schedule) >= Math.max(1, l2TargetMinutes - 5);
+    }
+
+    private long l2ElapsedMinutes(CandidateInterviewSchedule schedule) {
+        if (l2TargetMinutes <= 0 || schedule.getStartedAt() == null
+                || schedule.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL) return -1;
+        return java.time.Duration.between(schedule.getStartedAt(),
+                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)).toMinutes();
+    }
+
+    public String pacingGuidance(CandidateInterviewSchedule schedule) {
+        long elapsed = l2ElapsedMinutes(schedule);
+        if (elapsed < 0) return "";
+        String instruction = isL2ClosingDue(schedule)
+                ? "Finish assessing the answer just given. If required skills remain uncovered, continue the assessment sequence within the coverage extension. Otherwise, "
+                  + "Move into the normal closing conversation: invite the candidate's questions, answer briefly, "
+                  + "then thank them and use [INTERVIEW_COMPLETE] after their closing reply."
+                : isL2WindingDown(schedule)
+                ? "Start winding down now. Prioritize essential gaps, avoid lengthy coding tasks and repeated probes, "
+                  + "and aim to finish the normal close by the target. You may close now if you have enough evidence."
+                : "Pace the essential topics so you can start winding down after 60 minutes.";
+        return "\nL2 CONVERSATIONAL PACING: " + elapsed + " minutes elapsed; target about " + l2TargetMinutes
+                + " minutes. This is NOT a hard timeout. Never interrupt or auto-submit an answer. "
+                + "Do not announce a countdown or time expiry. " + instruction
+                + " The target never overrides outstanding skill coverage; finish missing skills within the bounded question extension before closing.\n";
+    }
+
+    public static final String ENGLISH_ONLY_RULE = "LANGUAGE REQUIREMENT (all L2, L3 and L4 rounds; overrides job prompts): "
+            + "Speak and assess in English only. Never agree to switch languages or translate a non-English answer into credit. "
+            + "If the candidate answers in another language, mixes substantive non-English speech, or writes it in Latin letters, "
+            + "emit [NOT_ENGLISH] and politely say: Please answer in English only. Ask the same question again with [REPHRASE]. "
+            + "Do not treat an accent, a person's name, a programming language, or isolated technical terms as a violation. "
+            + "The [NOT_ENGLISH] tag is required to show the candidate the language alert.";
+
     private final PromptInjectionGuard injectionGuard;
 
     public InterviewConductPolicy(PromptInjectionGuard injectionGuard) {
@@ -166,7 +210,9 @@ public class InterviewConductPolicy {
                 .append(CODING_TAG)
                 .append(" as described under Tags below — they are then given a plain notepad (no compiler, nothing is ")
                 .append("run), and what they write comes back to you with their spoken answer. Ask for code only ")
-                .append("when writing it is the point of the question.\n")
+                .append("when writing it is the point of the question. This includes writing logic, pseudocode, SQL, ")
+                .append("expected output, configuration, or any answer you ask them to type. Always emit [CODING] ")
+                .append("for these requests, even if no executable code is required.\n")
                 // Speech-to-text writes another language out in English letters ("nenu project lo work chesanu"),
                 // or translates it, so the answer can look English when it was not.
                 .append("5. The interview is in English only. If the answer was NOT in English, put [NOT_ENGLISH] ")
@@ -188,6 +234,11 @@ public class InterviewConductPolicy {
                 .append("guessing what they meant.\n")
                 // A candidate sometimes limits the interview to what they are comfortable with. Taking that on
                 // would let anyone choose their own questions, and the grader scores every area regardless.
+                .append("TOPIC ORDER: Finish the current topic's planned assessment before starting another. ")
+                .append("Once you move from Java to HTML, for example, Java is closed: never return to it ")
+                .append("for more concepts, coding or coverage gaps. Do not repeat a question or its competency ")
+                .append("in different words. Follow-ups may clarify only the currently open question. ")
+                .append("After all planned topics are complete, close normally instead of cycling through them again.\n")
                 .append("8. If the candidate asks to be questioned only on certain topics, or says they only know ")
                 .append("a few things, thank them politely and carry on with the areas this interview covers. ")
                 .append("Their comfort does not change the scope. A topic they say they do not know is still ")
@@ -209,8 +260,11 @@ public class InterviewConductPolicy {
                 .append("is only there so you do not repeat them.\n");
 
         rules.append('\n').append(tagProtocol()).append('\n');
-        if (schedule.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL) {
-            rules.append('\n').append(levelProtocol()).append('\n');
+        if (schedule.getEffectiveRound().isTechnical()) {
+            rules.append('\n').append(levelProtocol(schedule.getEffectiveRound())).append('\n');
+        }
+        // Both technical rounds can set coding tasks, so both review the code that comes back.
+        if (schedule.getEffectiveRound().isTechnical()) {
             rules.append('\n').append(codeReviewProtocol()).append('\n');
         }
         // The level this job asks for, before any answer has moved it. Repeated
@@ -292,7 +346,7 @@ public class InterviewConductPolicy {
                     .append(".\n");
         }
 
-        return rules.toString();
+        return rules.toString() + pacingGuidance(schedule) + "\n" + ENGLISH_ONLY_RULE;
     }
 
     /**
@@ -351,15 +405,17 @@ public class InterviewConductPolicy {
      * The level tag, technical round only. A behavioural question has no depth to grade, and asking for one there
      * would produce invented levels.
      */
-    private String levelProtocol() {
+    private String levelProtocol(com.rightpath.enums.InterviewRound round) {
+        String progression = round == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                ? "L3 starts at ADVANCED and probes EXPERT depth. Do not restart the L2 Basic-to-Intermediate ladder."
+                : "Take each skill up from BASIC one level at a time, only while the candidate answers the current level well.";
         return """
                 Level. Also put [LEVEL:BASIC], [LEVEL:INTERMEDIATE], [LEVEL:ADVANCED] or [LEVEL:EXPERT] at the very \
                 start of EVERY question, including follow-ups and rephrases, next to the other tags. It says how deep \
                 that question goes, and is stripped out before the candidate sees it. BASIC is fundamentals and \
                 terminology; INTERMEDIATE is practical application, implementation and debugging; ADVANCED is complex \
                 scenarios, optimisation and trade-offs; EXPERT is deep internals, hard architecture and failure \
-                analysis. Judge it by the question, not by how the candidate is doing. Take each skill up from BASIC \
-                one level at a time, only while the candidate answers the current level well.
+                analysis. Judge it by the question, not by how the candidate is doing. %s
                 The label must describe the question you actually ask. A definition or "what is" question is BASIC \
                 whatever level the skill has reached; never label an easy question higher. When a skill is at \
                 ADVANCED or EXPERT, write a question that really is that deep: internals, failure analysis, \
@@ -384,7 +440,7 @@ public class InterviewConductPolicy {
 
                 Example: [SCORE:7] [TOPIC:Technical Skills] [SKILL:Spring Boot] [LEVEL:INTERMEDIATE] \
                 [COMPETENCY:validation error handling] How would you handle validation errors consistently across a \
-                set of REST endpoints?""";
+                set of REST endpoints?""".formatted(progression);
     }
 
     private String tagProtocol() {

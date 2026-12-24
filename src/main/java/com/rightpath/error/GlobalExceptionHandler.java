@@ -266,6 +266,29 @@ public class GlobalExceptionHandler {
                 "You do not have permission to perform this action.", req, null);
     }
 
+    /** The candidate's learning plan tier does not include this module. */
+    @ExceptionHandler(com.rightpath.exceptions.LearningAccessException.class)
+    public ResponseEntity<ApiError> handleLearningAccess(com.rightpath.exceptions.LearningAccessException ex,
+            HttpServletRequest req) {
+        return build(HttpStatus.FORBIDDEN, ErrorCodes.LEARNING_ACCESS_DENIED, ex.getMessage(), req,
+                Map.<String, Object>of("requiredTier", ex.getRequiredTier().name()));
+    }
+
+    /** The administrator has not released this assessment level's result to the candidate. */
+    @ExceptionHandler(com.rightpath.exceptions.ResultNotReleasedException.class)
+    public ResponseEntity<ApiError> handleResultNotReleased(com.rightpath.exceptions.ResultNotReleasedException ex,
+            HttpServletRequest req) {
+        return build(HttpStatus.FORBIDDEN, ErrorCodes.RESULT_NOT_RELEASED, ex.getMessage(), req,
+                Map.<String, Object>of("level", ex.getLevel().name()));
+    }
+
+    /** The day's AI chat allowance for the candidate's learning tier is used up. */
+    @ExceptionHandler(com.rightpath.exceptions.LearningQuotaException.class)
+    public ResponseEntity<ApiError> handleLearningQuota(com.rightpath.exceptions.LearningQuotaException ex,
+            HttpServletRequest req) {
+        return build(HttpStatus.TOO_MANY_REQUESTS, ErrorCodes.LEARNING_DAILY_LIMIT, ex.getMessage(), req, null);
+    }
+
     @ExceptionHandler(InactiveUserException.class)
     public ResponseEntity<ApiError> handleInactiveUser(InactiveUserException ex, HttpServletRequest req) {
         logger.warn("Inactive user: {}", ex.getMessage());

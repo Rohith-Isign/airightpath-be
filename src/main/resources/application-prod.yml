@@ -179,6 +179,7 @@ aws:
       interview: interview
       exam: exam
       proctoring: proctoring
+      showcase: showcase
 
 management:
   endpoints:
@@ -303,3 +304,8 @@ springdoc:
     enabled: false
   swagger-ui:
     enabled: false
+
+integrations:
+  strengthout:
+    base-url: ${STRENGHTOUT_BASE_URL:http://localhost:8080}
+    api-key: ${STRENGHTOUT_API_KEY:rightpath_secret_key_2026}

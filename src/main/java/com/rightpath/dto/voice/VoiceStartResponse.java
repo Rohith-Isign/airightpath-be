@@ -51,4 +51,7 @@ public class VoiceStartResponse {
 
     /** When the interview began, so the screen can show how long it has been running, however often it is reloaded. */
     private java.time.LocalDateTime startedAt;
+
+    /** Server UTC instant when this response was generated, used to adjust client clocks with drift. */
+    private java.time.LocalDateTime serverTime;
 }

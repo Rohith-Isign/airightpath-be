@@ -70,7 +70,8 @@ public class RbacSeedConfig {
                 PermissionName.INTERVIEW_START,
                 PermissionName.INTERVIEW_ANSWER,
                 PermissionName.COMPILER_RUN,
-                PermissionName.COMPILER_RESULTS_READ);
+                PermissionName.COMPILER_RESULTS_READ,
+                PermissionName.LEARNING_USE);
     }
 
     /**

@@ -39,7 +39,7 @@ class ApplyOnlyOnceTest {
 		when(schedule.today()).thenReturn(LocalDate.now());
 		ReflectionTestUtils.setField(service, "businessSchedule", schedule);
 
-		when(users.findById(EMAIL)).thenReturn(Optional.of(new Users()));
+		when(users.findByEmailForApplicationUpdate(EMAIL)).thenReturn(Optional.of(new Users()));
 		when(jobPosts.findByJobPrefix(PREFIX)).thenReturn(Optional.of(JobPost.builder()
 				.jobPrefix(PREFIX)
 				.jobTitle("Developer")

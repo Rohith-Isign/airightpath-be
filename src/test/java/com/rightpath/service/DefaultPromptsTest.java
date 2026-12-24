@@ -18,8 +18,8 @@ class DefaultPromptsTest {
     private final DefaultPrompts defaults = new DefaultPrompts();
 
     @Test
-    void allSixSlotsLoad() {
-        assertEquals(6, defaults.all().size());
+    void allEightSlotsLoad() {
+        assertEquals(8, defaults.all().size());
         for (DefaultPrompts.Entry entry : defaults.all()) {
             assertFalse(entry.prompt().isBlank(), entry.promptType() + "/" + entry.promptStage());
         }
@@ -43,9 +43,10 @@ class DefaultPromptsTest {
     }
 
     @Test
-    void bothRoundsOpenOnTheResumeAndEndWithAFormalClose() {
+    void everyRoundOpensOnTheResumeAndEndsWithAFormalClose() {
         for (PromptType round : new PromptType[] {
-                PromptType.INTERVIEW_L2_TECHNICAL, PromptType.INTERVIEW_L3_BEHAVIORAL }) {
+                PromptType.INTERVIEW_L2_TECHNICAL, PromptType.INTERVIEW_L3_ADVANCED_TECHNICAL,
+                PromptType.INTERVIEW_L4_MANAGERIAL }) {
             String prompt = defaults.find(round, PromptStage.START).orElseThrow();
 
             assertTrue(prompt.contains("{{resumeSummary}}"), round + " should be given the resume");

@@ -229,6 +229,57 @@ public class OpenAiStreamingService {
     }
 
     /**
+     * Streams a chat completion on the calling thread, handing each piece of text to {@code onToken} as it
+     * arrives, and returns the whole reply. {@code modelOverride} picks a faster model for chat (null: the
+     * default model). Throws when the call fails before any text arrived; after that, returns what came.
+     */
+    public String streamChat(List<Map<String, String>> messages, String modelOverride, int maxTokens,
+            double temperature, Consumer<String> onToken) {
+        StringBuilder full = new StringBuilder();
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", modelOverride == null || modelOverride.isBlank() ? model : modelOverride);
+            body.put("messages", messages);
+            body.put("stream", true);
+            body.put("temperature", temperature);
+            body.put("max_tokens", maxTokens);
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/chat/completions")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .header("Content-Type", "application/json")
+                    .post(RequestBody.create(objectMapper.writeValueAsString(body), MediaType.parse("application/json")))
+                    .build();
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (!response.isSuccessful() || response.body() == null) {
+                    throw new IOException("OpenAI returned HTTP " + response.code());
+                }
+                okio.BufferedSource source = response.body().source();
+                String line;
+                while ((line = source.readUtf8Line()) != null) {
+                    if (!line.startsWith("data:")) {
+                        continue;
+                    }
+                    String data = line.substring(5).trim();
+                    if ("[DONE]".equals(data)) {
+                        break;
+                    }
+                    JsonNode delta = objectMapper.readTree(data).path("choices").path(0).path("delta").path("content");
+                    if (delta.isTextual() && !delta.asText().isEmpty()) {
+                        full.append(delta.asText());
+                        onToken.accept(delta.asText());
+                    }
+                }
+            }
+        } catch (IOException e) {
+            if (full.isEmpty()) {
+                throw new IllegalStateException("Streaming chat failed: " + e.getMessage(), e);
+            }
+            log.warn("Streaming chat ended early: {}", e.getMessage());
+        }
+        return full.toString();
+    }
+
+    /**
      * Non-streaming chat completion for evaluations and summaries.
      */
     /**
@@ -450,7 +501,7 @@ public class OpenAiStreamingService {
      * spells the English words in that script. Read as text, the two are easy to tell apart: real Telugu has Telugu
      * grammar and words; transliterated English is English words, in English order, in Telugu letters. The English
      * transcript of the same audio is given too. True when it was the other language. When the question cannot be
-     * asked, the detection stands, as it did before.</p>
+     * asked or is inconclusive, no warning is issued.</p>
      */
     public boolean confirmNotEnglish(String language, String nativeText, String englishText) {
         String prompt = "A speech recognizer listened to part of a spoken job-interview answer.\n"
@@ -462,19 +513,23 @@ public class OpenAiStreamingService {
                 + "language's script: English words, in English word order, spelled in " + language + " letters. "
                 + "Was the speaker really speaking " + language + " (its own grammar and words, perhaps with a few "
                 + "English technical terms), or speaking English (perhaps accented, perhaps with a word or two of "
-                + language + ")? Reply with JSON only: {\"spoken\": \"english\"} or {\"spoken\": \"other\"}.";
+                + language + ")? Substantive non-English phrases mixed into an otherwise English answer count as other. "
+                + "Indian English, Indian pronunciation, regional accents, imperfect English grammar, a name, "
+                + "or isolated technical terms are English, not violations. Require clear non-English phrases. "
+                + "When uncertain, classify as english; never infer language solely from the script. "
+                + "Reply with JSON only: {\"spoken\": \"english\"} or {\"spoken\": \"other\"}.";
         try {
             String reply = chatCompletion(List.of(
                     Map.of("role", "system", "content", "You identify the language a person was speaking. JSON only."),
                     Map.of("role", "user", "content", prompt)), 30, 0.0, true, 1);
             if (reply == null || reply.isBlank()) {
-                return true;
+                return false;
             }
             String spoken = objectMapper.readTree(reply).path("spoken").asText("");
-            return !"english".equalsIgnoreCase(spoken.trim());
+            return "other".equalsIgnoreCase(spoken.trim());
         } catch (Exception e) {
-            log.debug("Could not confirm the language of a chunk; keeping the detection", e);
-            return true;
+            log.debug("Could not confirm the language of a chunk; no language warning issued", e);
+            return false;
         }
     }
 
