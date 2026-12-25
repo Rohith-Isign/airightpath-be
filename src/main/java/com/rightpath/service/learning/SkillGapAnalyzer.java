@@ -150,13 +150,6 @@ public class SkillGapAnalyzer {
      */
     @Transactional(readOnly = true)
     public SkillGapReport analyze(String email, String jobPrefix, Set<ResultLevel> visible) {
-        // Strict admin gate: if no result level (L1–L4) is released for this specific job ID,
-        // return completely empty data — never leak job skills, scores, or transcript gaps.
-        if (visible == null || visible.isEmpty()) {
-            return new SkillGapReport(jobPrefix, jobTitle(jobPrefix), null, List.of(), List.of(), List.of(),
-                    List.of(), List.of(), DISCLAIMER, List.of());
-        }
-
         Map<String, GapBuilder> gaps = new LinkedHashMap<>();
         Map<String, SkillStrength> strengths = new LinkedHashMap<>();
         List<EvidenceSource> sources = new ArrayList<>();
