@@ -101,10 +101,14 @@ public class LearningPlanService {
 
     // ── Plan ──────────────────────────────────────────────────────────────
 
-    /** The candidate's plan for a job, or 404 when none has been generated yet. */
+    /** The candidate's plan for a job, or 404 when none has been generated yet or admin has not released access. */
     @Transactional(readOnly = true)
     public PlanView getPlan(String email, String jobPrefix) {
         entitlements.requireAny(email, LearningTier.LEARN, LearningTier.GROW);
+        if (entitlements.visibleLevels(email, jobPrefix).isEmpty()) {
+            throw new ResourceNotFoundException(
+                    "Results and roadmap access for " + jobPrefix + " have not been enabled by the administrator yet.");
+        }
         LearningPlan plan = planRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix)
                 .orElseThrow(() -> new ResourceNotFoundException("No learning plan yet for " + jobPrefix));
         return toView(plan, latestEvidence(email, jobPrefix));
@@ -118,6 +122,10 @@ public class LearningPlanService {
      */
     public PlanView generatePlan(String email, String jobPrefix, boolean regenerate) {
         entitlements.requireAny(email, LearningTier.LEARN, LearningTier.GROW);
+        if (entitlements.visibleLevels(email, jobPrefix).isEmpty()) {
+            throw new ResourceNotFoundException(
+                    "Results and roadmap access for " + jobPrefix + " have not been enabled by the administrator yet.");
+        }
         var existing = planRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix);
         SkillGapReport report = analyzer.analyze(email, jobPrefix);
 
@@ -136,9 +144,9 @@ public class LearningPlanService {
             }
         }
 
-        if (report.sources().isEmpty() && report.gaps().isEmpty()) {
+        if (report.sources().isEmpty()) {
             throw new ResourceNotFoundException(
-                    "There are no evaluated results or required skills for this job yet. Your plan is built once a job has skills or results.");
+                    "There are no released results for " + jobPrefix + " yet. Once the administrator releases your results, you can build your roadmap.");
         }
 
         List<SkillGap> gaps = report.gaps().stream().limit(MAX_GAPS_IN_PLAN).toList();
@@ -492,9 +500,12 @@ public class LearningPlanService {
         return b.toString();
     }
 
-    /** The candidate's plan for a job, or null when none has been built. FREE. */
+    /** The candidate's plan for a job, or null when none has been built or admin has not released results. FREE. */
     @Transactional(readOnly = true)
     public PlanView findPlan(String email, String jobPrefix) {
+        if (entitlements.visibleLevels(email, jobPrefix).isEmpty()) {
+            return null;
+        }
         return planRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix)
                 .map(plan -> toView(plan, latestEvidence(email, jobPrefix))).orElse(null);
     }
