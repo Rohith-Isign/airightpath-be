@@ -70,8 +70,8 @@ public class LearningPlanService {
 
     private static final Logger log = LoggerFactory.getLogger(LearningPlanService.class);
 
-    /** How many gaps a plan covers. More than this is a list, not a plan. */
-    static final int MAX_GAPS_IN_PLAN = 8;
+    /** Include every admin-entered job skill (up to 30) so no required skill is silently dropped. */
+    static final int MAX_GAPS_IN_PLAN = 30;
     /** One topic per upskill stage: FOUNDATION, INTERMEDIATE, ADVANCED. */
     static final int MAX_TOPICS_PER_SKILL = 3;
     static final List<String> PROGRAM_STAGES = List.of("FOUNDATION", "INTERMEDIATE", "ADVANCED");
@@ -123,23 +123,26 @@ public class LearningPlanService {
 
         if (existing.isPresent()) {
             LearningPlan plan = existing.get();
+            // Once built, a candidate's roadmap is saved permanently — never regenerate unless explicitly asked.
+            if (!regenerate) {
+                return tx.execute(s -> toView(plan, report.evidenceAsOf()));
+            }
             boolean newerEvidence = report.evidenceAsOf() != null
                     && (plan.getEvidenceAsOf() == null || report.evidenceAsOf().isAfter(plan.getEvidenceAsOf()));
             boolean coolingDown = plan.getUpdatedAt() != null
                     && plan.getUpdatedAt().isAfter(LocalDateTime.now().minus(REGENERATE_COOLDOWN));
-            if (!regenerate || (!newerEvidence && coolingDown)) {
+            if (!newerEvidence && coolingDown) {
                 return tx.execute(s -> toView(plan, report.evidenceAsOf()));
             }
         }
 
-        if (report.sources().isEmpty()) {
+        if (report.sources().isEmpty() && report.gaps().isEmpty()) {
             throw new ResourceNotFoundException(
-                    "There are no evaluated results for this job yet. Your plan is built once an assessment or interview has been scored.");
+                    "There are no evaluated results or required skills for this job yet. Your plan is built once a job has skills or results.");
         }
 
         List<SkillGap> gaps = report.gaps().stream().limit(MAX_GAPS_IN_PLAN).toList();
-        // Every skill already met the bar: the plan is then about stretching the strongest
-        // areas a level further, still drawn from the candidate's own evidence.
+        // Also ensure strong skills from the job posting are tracked in the gap list metadata if needed.
         List<ProposedTopic> proposed = gaps.isEmpty() ? List.of() : proposeTopics(report, gaps);
 
         PlanView saved = tx.execute(status -> savePlan(email, jobPrefix, report, gaps, proposed));
@@ -271,16 +274,26 @@ public class LearningPlanService {
         } catch (AiServiceException e) {
             log.warn("Plan topics fell back to one per gap: {}", e.getMessage());
         }
-        // Any gap the model skipped still gets a topic: the plan must cover every listed gap.
+        // Any gap the model skipped still gets a structured 3-stage path: the plan must cover every listed job skill.
         for (SkillGap g : gaps) {
             boolean covered = out.stream().anyMatch(p -> p.gap == g);
             if (!covered) {
-                out.add(new ProposedTopic(g, g.skillName() + " essentials", 30,
-                        List.of("Explain the core ideas of " + g.skillName(),
-                                "Apply " + g.skillName() + " to a realistic task for this role"),
-                        g.recommendedAction() != null ? g.recommendedAction()
-                                : "Builds the fundamentals of " + g.skillName() + " that your results showed were missing.",
-                        "FOUNDATION"));
+                String action = g.recommendedAction() != null ? g.recommendedAction()
+                        : "Builds core proficiency in " + g.skillName() + " required for this role.";
+                out.add(new ProposedTopic(g, g.skillName() + " Fundamentals", 30,
+                        List.of("Explain the core ideas and terminology of " + g.skillName(),
+                                "Set up and use " + g.skillName() + " for basic tasks"),
+                        action, "FOUNDATION"));
+                out.add(new ProposedTopic(g, "Practical " + g.skillName() + " Workflows", 40,
+                        List.of("Apply " + g.skillName() + " in real-world project scenarios",
+                                "Debug common issues and avoid beginner mistakes"),
+                        "Strengthens hands-on usage of " + g.skillName() + " with guided examples and practice.",
+                        "INTERMEDIATE"));
+                out.add(new ProposedTopic(g, g.skillName() + " Best Practices & Interview Prep", 35,
+                        List.of("Follow production best practices in " + g.skillName(),
+                                "Answer technical interview questions with confidence"),
+                        "Prepares you for deep technical rounds on " + g.skillName() + ".",
+                        "ADVANCED"));
             }
         }
         // Keep the gap order (priority first) and, within a skill, foundation before intermediate before advanced.

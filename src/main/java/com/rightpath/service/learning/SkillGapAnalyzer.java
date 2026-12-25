@@ -208,6 +208,11 @@ public class SkillGapAnalyzer {
             }
         }
 
+        List<String> requiredSkills = jobKeySkills(jobPrefix);
+        if (!requiredSkills.isEmpty()) {
+            alignWithJobKeySkills(requiredSkills, gaps, strengths, roundScores);
+        }
+
         List<SkillGap> gapList = gaps.values().stream().map(GapBuilder::build)
                 .sorted(Comparator.comparingInt((SkillGap g) -> priorityRank(g.priority()))
                         .thenComparingInt(g -> statusRank(g.status()))
@@ -218,7 +223,128 @@ public class SkillGapAnalyzer {
                 .sorted(Comparator.comparingInt(SkillStrength::score).reversed())
                 .toList();
         return new SkillGapReport(jobPrefix, jobTitle(jobPrefix), asOf, gapList, strengthList, sources,
-                visible.stream().sorted().map(Enum::name).toList(), List.copyOf(roundScores), DISCLAIMER);
+                visible.stream().sorted().map(Enum::name).toList(), List.copyOf(roundScores), DISCLAIMER,
+                requiredSkills);
+    }
+
+    /**
+     * Reads strictly the admin-entered Skills field ({@link JobPost#getKeySkills()})
+     * for a job prefix — never parses or infers skills from {@code jobDescription}.
+     */
+    public List<String> jobKeySkills(String jobPrefix) {
+        if (jobPrefix == null || jobPrefix.isBlank()) {
+            return List.of();
+        }
+        String raw = jobPostRepository.findByJobPrefix(jobPrefix).map(JobPost::getKeySkills).orElse(null);
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        Map<String, String> unique = new LinkedHashMap<>();
+        for (String part : raw.split("[,;\r\n]+")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String k = key(trimmed);
+            if (!k.isEmpty()) {
+                unique.putIfAbsent(k, trimmed);
+            }
+        }
+        return List.copyOf(unique.values());
+    }
+
+    /**
+     * Anchors the gap report strictly to the admin-entered {@code JobPost.keySkills}:
+     * - Drops extra skills not listed in the job post (e.g. inferred from description).
+     * - Matches evaluated skills to the admin's canonical skill label (normalized).
+     * - Ensures EVERY listed job skill appears (as NOT_ASSESSED if not yet scored).
+     */
+    private void alignWithJobKeySkills(List<String> requiredSkills, Map<String, GapBuilder> gaps,
+            Map<String, SkillStrength> strengths, List<SkillRoundScore> roundScores) {
+        Map<String, String> allowed = new LinkedHashMap<>();
+        for (String s : requiredSkills) {
+            allowed.put(key(s), s);
+        }
+
+        Map<String, GapBuilder> filteredGaps = new LinkedHashMap<>();
+        Map<String, SkillStrength> filteredStrengths = new LinkedHashMap<>();
+
+        for (Map.Entry<String, String> entry : allowed.entrySet()) {
+            String rk = entry.getKey();
+            String canonicalName = entry.getValue();
+
+            // Match exact normalized key first, then safe containment match (e.g. "react" <-> "reactjs").
+            String matchedGapKey = findMatchingKey(gaps.keySet(), rk);
+            String matchedStrengthKey = findMatchingKey(strengths.keySet(), rk);
+
+            if (matchedStrengthKey != null && (matchedGapKey == null
+                    || "NOT_ASSESSED".equals(gaps.get(matchedGapKey).status))) {
+                SkillStrength s = strengths.get(matchedStrengthKey);
+                filteredStrengths.put(rk, new SkillStrength(canonicalName, s.score(), s.sourceStage(), s.evidence()));
+            } else if (matchedGapKey != null) {
+                GapBuilder existing = gaps.get(matchedGapKey);
+                GapBuilder aligned = new GapBuilder(canonicalName, existing.stage);
+                aligned.score = existing.score;
+                aligned.status = existing.status;
+                aligned.priority = existing.priority;
+                aligned.action = existing.action;
+                aligned.evidence.addAll(existing.evidence);
+                aligned.questions.addAll(existing.questions);
+                filteredGaps.put(rk, aligned);
+            } else {
+                // Admin-entered job skill not assessed yet: MUST still appear on the roadmap!
+                GapBuilder g = new GapBuilder(canonicalName, "JOB_REQUIRED");
+                g.status = "NOT_ASSESSED";
+                g.priority = "MEDIUM";
+                g.evidence.add("Required skill listed on this job posting. Not yet assessed in a released interview — learn the fundamentals and pass the topic test to become job-ready.");
+                filteredGaps.put(rk, g);
+            }
+        }
+
+        // Canonicalize roundScores to admin skill names too so the skill-by-skill table stays aligned.
+        List<SkillRoundScore> alignedRoundScores = new ArrayList<>();
+        for (SkillRoundScore rs : roundScores) {
+            String rk = findMatchingKey(allowed.keySet(), key(rs.skillName()));
+            if (rk != null) {
+                alignedRoundScores.add(new SkillRoundScore(allowed.get(rk), rs.stage(), rs.score()));
+            }
+        }
+
+        gaps.clear();
+        gaps.putAll(filteredGaps);
+        strengths.clear();
+        strengths.putAll(filteredStrengths);
+        roundScores.clear();
+        roundScores.addAll(alignedRoundScores);
+    }
+
+    private static String findMatchingKey(Set<String> candidates, String target) {
+        if (target == null || target.isEmpty()) {
+            return null;
+        }
+        if (candidates.contains(target)) {
+            return target;
+        }
+        // Safe explicit synonym pairs so "git" never collides with "github" and "java" never collides with "javascript".
+        Map<String, List<String>> aliases = Map.ofEntries(
+                Map.entry("reactjs", List.of("react")),
+                Map.entry("react", List.of("reactjs")),
+                Map.entry("nodejs", List.of("node")),
+                Map.entry("node", List.of("nodejs")),
+                Map.entry("springboot", List.of("spring", "springbootframework")),
+                Map.entry("spring", List.of("springboot")),
+                Map.entry("mysql", List.of("sql", "mysqldb")),
+                Map.entry("postgresql", List.of("postgres", "sql")),
+                Map.entry("postgres", List.of("postgresql", "sql")),
+                Map.entry("javascript", List.of("js", "es6")),
+                Map.entry("typescript", List.of("ts")));
+        List<String> list = aliases.getOrDefault(target, List.of());
+        for (String alt : list) {
+            if (candidates.contains(alt)) {
+                return alt;
+            }
+        }
+        return null;
     }
 
     private void collectFromInterview(VoiceEvaluationResult eval, String stage, List<String> unanswered,
