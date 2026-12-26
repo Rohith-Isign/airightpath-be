@@ -683,27 +683,54 @@ public class PracticeService {
      * same topic keep the first stored copy.
      */
     public StoredLesson storedLesson(Subject s, Topic t) {
-        StoredLesson stored = lessons.findBySubjectKeyAndTopicKey(s.key(), t.key())
-                .map(l -> ai.fromJson(l.getContentJson(), StoredLesson.class))
-                .orElse(null);
-        if (stored != null) {
+        return storedLesson(s, t, false);
+    }
+
+    /**
+     * Loads the shared chapter for a topic, generating it when absent. When
+     * {@code upgradeLegacy} is true (user-opened chapters), chapters stored before
+     * {@link PracticeGenerator#CURRENT_LESSON_VERSION} are transparently upgraded
+     * once to the deep, commented format (falling back safely to the existing copy
+     * if the AI call fails). Background warming passes {@code false} to avoid
+     * regenerating every cached chapter at once.
+     */
+    private StoredLesson storedLesson(Subject s, Topic t, boolean upgradeLegacy) {
+        PracticeLesson existing = lessons.findBySubjectKeyAndTopicKey(s.key(), t.key()).orElse(null);
+        StoredLesson stored = existing == null ? null : ai.fromJson(existing.getContentJson(), StoredLesson.class);
+        boolean isLegacy = stored != null
+                && (stored.version() == null || stored.version() < PracticeGenerator.CURRENT_LESSON_VERSION);
+        if (stored != null && (!upgradeLegacy || !isLegacy)) {
             return stored;
         }
         // AI and example runs: outside any transaction.
-        stored = generator.lesson(s, t);
+        StoredLesson generated;
+        try {
+            generated = generator.lesson(s, t);
+        } catch (Exception ex) {
+            if (stored != null) {
+                log.warn("Could not auto-upgrade practice chapter {}/{} to v{}; serving existing copy: {}",
+                        s.key(), t.key(), PracticeGenerator.CURRENT_LESSON_VERSION, ex.getMessage());
+                return stored;
+            }
+            throw ex;
+        }
+        if (existing != null) {
+            existing.setContentJson(ai.toJson(generated));
+            lessons.save(existing);
+            return generated;
+        }
         PracticeLesson row = new PracticeLesson();
         row.setSubjectKey(s.key());
         row.setTopicKey(t.key());
-        row.setContentJson(ai.toJson(stored));
+        row.setContentJson(ai.toJson(generated));
         row.setCreatedAt(LocalDateTime.now());
         try {
             lessons.save(row);
         } catch (DataIntegrityViolationException raced) {
-            final StoredLesson mine = stored;
-            stored = lessons.findBySubjectKeyAndTopicKey(s.key(), t.key())
-                    .map(l -> ai.fromJson(l.getContentJson(), StoredLesson.class)).orElse(mine);
+            generated = lessons.findBySubjectKeyAndTopicKey(s.key(), t.key())
+                    .map(l -> ai.fromJson(l.getContentJson(), StoredLesson.class)).orElse(generated);
         }
-        return stored;
+        return generated;
     }
 
     public LessonView lesson(String email, String subjectKey, String topicKey) {
@@ -711,7 +738,7 @@ public class PracticeService {
         Subject s = subjectOrThrow(subjectKey);
         Topic t = s.topic(topicKey).orElseThrow(() -> new ResourceNotFoundException("Practice topic not found"));
 
-        StoredLesson stored = storedLesson(s, t);
+        StoredLesson stored = storedLesson(s, t, true);
 
         int index = s.topics().indexOf(t);
         Topic previous = index > 0 ? s.topics().get(index - 1) : null;

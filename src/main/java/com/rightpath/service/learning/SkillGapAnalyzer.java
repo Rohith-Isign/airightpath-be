@@ -170,13 +170,15 @@ public class SkillGapAnalyzer {
                 continue;
             }
             String stage = InterviewRound.orDefault(schedule.getRound()).name();
-            List<String> unanswered = unansweredTopics(schedule.getId());
+            List<VoiceConversationEntry> transcript = loadTranscript(schedule.getId());
+            List<String> unanswered = unansweredTopics(transcript);
             boolean reviewed = reviewService.find(schedule.getId()).isPresent();
             sources.add(new EvidenceSource(stage, InterviewRound.orDefault(schedule.getRound()).getDisplayName()
                     + " interview", schedule.getEndedAt(), (int) Math.round(eval.getOverallScore() * 10),
                     unanswered.size(), unanswered, schedule.isNeedsHumanReview(), reviewed));
             asOf = max(asOf, schedule.getEndedAt());
             collectFromInterview(eval, stage, unanswered, gaps, strengths, roundScores);
+            collectFromTranscript(transcript, stage, gaps, strengths, roundScores);
         }
 
         List<Result> l1Results = visible.contains(ResultLevel.L1)
@@ -208,6 +210,11 @@ public class SkillGapAnalyzer {
             }
         }
 
+        List<String> requiredSkills = jobKeySkills(jobPrefix);
+        if (!requiredSkills.isEmpty()) {
+            alignWithJobKeySkills(requiredSkills, gaps, strengths, roundScores);
+        }
+
         List<SkillGap> gapList = gaps.values().stream().map(GapBuilder::build)
                 .sorted(Comparator.comparingInt((SkillGap g) -> priorityRank(g.priority()))
                         .thenComparingInt(g -> statusRank(g.status()))
@@ -218,7 +225,128 @@ public class SkillGapAnalyzer {
                 .sorted(Comparator.comparingInt(SkillStrength::score).reversed())
                 .toList();
         return new SkillGapReport(jobPrefix, jobTitle(jobPrefix), asOf, gapList, strengthList, sources,
-                visible.stream().sorted().map(Enum::name).toList(), List.copyOf(roundScores), DISCLAIMER);
+                visible.stream().sorted().map(Enum::name).toList(), List.copyOf(roundScores), DISCLAIMER,
+                requiredSkills);
+    }
+
+    /**
+     * Reads strictly the admin-entered Skills field ({@link JobPost#getKeySkills()})
+     * for a job prefix — never parses or infers skills from {@code jobDescription}.
+     */
+    public List<String> jobKeySkills(String jobPrefix) {
+        if (jobPrefix == null || jobPrefix.isBlank()) {
+            return List.of();
+        }
+        String raw = jobPostRepository.findByJobPrefix(jobPrefix).map(JobPost::getKeySkills).orElse(null);
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        Map<String, String> unique = new LinkedHashMap<>();
+        for (String part : raw.split("[,;\r\n]+")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String k = key(trimmed);
+            if (!k.isEmpty()) {
+                unique.putIfAbsent(k, trimmed);
+            }
+        }
+        return List.copyOf(unique.values());
+    }
+
+    /**
+     * Anchors the gap report strictly to the admin-entered {@code JobPost.keySkills}:
+     * - Drops extra skills not listed in the job post (e.g. inferred from description).
+     * - Matches evaluated skills to the admin's canonical skill label (normalized).
+     * - Ensures EVERY listed job skill appears (as NOT_ASSESSED if not yet scored).
+     */
+    private void alignWithJobKeySkills(List<String> requiredSkills, Map<String, GapBuilder> gaps,
+            Map<String, SkillStrength> strengths, List<SkillRoundScore> roundScores) {
+        Map<String, String> allowed = new LinkedHashMap<>();
+        for (String s : requiredSkills) {
+            allowed.put(key(s), s);
+        }
+
+        Map<String, GapBuilder> filteredGaps = new LinkedHashMap<>();
+        Map<String, SkillStrength> filteredStrengths = new LinkedHashMap<>();
+
+        for (Map.Entry<String, String> entry : allowed.entrySet()) {
+            String rk = entry.getKey();
+            String canonicalName = entry.getValue();
+
+            // Match exact normalized key first, then safe containment match (e.g. "react" <-> "reactjs").
+            String matchedGapKey = findMatchingKey(gaps.keySet(), rk);
+            String matchedStrengthKey = findMatchingKey(strengths.keySet(), rk);
+
+            if (matchedStrengthKey != null && (matchedGapKey == null
+                    || "NOT_ASSESSED".equals(gaps.get(matchedGapKey).status))) {
+                SkillStrength s = strengths.get(matchedStrengthKey);
+                filteredStrengths.put(rk, new SkillStrength(canonicalName, s.score(), s.sourceStage(), s.evidence()));
+            } else if (matchedGapKey != null) {
+                GapBuilder existing = gaps.get(matchedGapKey);
+                GapBuilder aligned = new GapBuilder(canonicalName, existing.stage);
+                aligned.score = existing.score;
+                aligned.status = existing.status;
+                aligned.priority = existing.priority;
+                aligned.action = existing.action;
+                aligned.evidence.addAll(existing.evidence);
+                aligned.questions.addAll(existing.questions);
+                filteredGaps.put(rk, aligned);
+            } else {
+                // Admin-entered job skill not assessed yet: MUST still appear on the roadmap!
+                GapBuilder g = new GapBuilder(canonicalName, "JOB_REQUIRED");
+                g.status = "NOT_ASSESSED";
+                g.priority = "MEDIUM";
+                g.evidence.add("Required skill listed on this job posting. Not yet assessed in a released interview — learn the fundamentals and pass the topic test to become job-ready.");
+                filteredGaps.put(rk, g);
+            }
+        }
+
+        // Canonicalize roundScores to admin skill names too so the skill-by-skill table stays aligned.
+        List<SkillRoundScore> alignedRoundScores = new ArrayList<>();
+        for (SkillRoundScore rs : roundScores) {
+            String rk = findMatchingKey(allowed.keySet(), key(rs.skillName()));
+            if (rk != null) {
+                alignedRoundScores.add(new SkillRoundScore(allowed.get(rk), rs.stage(), rs.score()));
+            }
+        }
+
+        gaps.clear();
+        gaps.putAll(filteredGaps);
+        strengths.clear();
+        strengths.putAll(filteredStrengths);
+        roundScores.clear();
+        roundScores.addAll(alignedRoundScores);
+    }
+
+    private static String findMatchingKey(Set<String> candidates, String target) {
+        if (target == null || target.isEmpty()) {
+            return null;
+        }
+        if (candidates.contains(target)) {
+            return target;
+        }
+        // Safe explicit synonym pairs so "git" never collides with "github" and "java" never collides with "javascript".
+        Map<String, List<String>> aliases = Map.ofEntries(
+                Map.entry("reactjs", List.of("react")),
+                Map.entry("react", List.of("reactjs")),
+                Map.entry("nodejs", List.of("node")),
+                Map.entry("node", List.of("nodejs")),
+                Map.entry("springboot", List.of("spring", "springbootframework")),
+                Map.entry("spring", List.of("springboot")),
+                Map.entry("mysql", List.of("sql", "mysqldb")),
+                Map.entry("postgresql", List.of("postgres", "sql")),
+                Map.entry("postgres", List.of("postgresql", "sql")),
+                Map.entry("javascript", List.of("js", "es6")),
+                Map.entry("typescript", List.of("ts")));
+        List<String> list = aliases.getOrDefault(target, List.of());
+        for (String alt : list) {
+            if (candidates.contains(alt)) {
+                return alt;
+            }
+        }
+        return null;
     }
 
     private void collectFromInterview(VoiceEvaluationResult eval, String stage, List<String> unanswered,
@@ -343,27 +471,141 @@ public class SkillGapAnalyzer {
         }
     }
 
-    /** The topics of the questions this candidate skipped, in order. */
-    private List<String> unansweredTopics(Long scheduleId) {
-        List<String> topics = new ArrayList<>();
+    /** Loads the ordered interview transcript safely; returns empty list on read failure. */
+    private List<VoiceConversationEntry> loadTranscript(Long scheduleId) {
         try {
-            String lastTopic = null;
-            for (VoiceConversationEntry e : conversationRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId)) {
-                if (e.getRole() != ConversationRole.CANDIDATE) {
-                    if (e.getTopic() != null && !e.getTopic().isBlank()) {
-                        lastTopic = e.getTopic();
-                    }
-                    continue;
-                }
-                if (e.getContent() != null && SKIPPED_CONTENT.equalsIgnoreCase(e.getContent().trim())) {
-                    topics.add(lastTopic != null ? lastTopic
-                            : (e.getTopic() != null ? e.getTopic() : "Question " + (topics.size() + 1)));
-                }
-            }
+            return conversationRepository.findByInterviewScheduleIdOrderByTimestampAsc(scheduleId);
         } catch (RuntimeException e) {
             log.warn("Could not read the conversation for schedule {}: {}", scheduleId, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** The topics of the questions this candidate skipped, in order. */
+    private List<String> unansweredTopics(List<VoiceConversationEntry> transcript) {
+        List<String> topics = new ArrayList<>();
+        String lastTopic = null;
+        for (VoiceConversationEntry e : transcript) {
+            if (e.getRole() != ConversationRole.CANDIDATE) {
+                if (e.getSkill() != null && !e.getSkill().isBlank()) {
+                    lastTopic = e.getSkill();
+                } else if (e.getTopic() != null && !e.getTopic().isBlank()) {
+                    lastTopic = e.getTopic();
+                }
+                continue;
+            }
+            if (e.getContent() != null && SKIPPED_CONTENT.equalsIgnoreCase(e.getContent().trim())) {
+                topics.add(lastTopic != null ? lastTopic
+                        : (e.getTopic() != null ? e.getTopic() : "Question " + (topics.size() + 1)));
+            }
         }
         return topics;
+    }
+
+    /**
+     * Reads the actual interview transcript (interviewer question + candidate answer pairs)
+     * to extract concrete skill evidence, skipped questions, code mismatches, and per-skill
+     * scores when the summary evaluation did not include them.
+     */
+    private void collectFromTranscript(List<VoiceConversationEntry> transcript, String stage,
+            Map<String, GapBuilder> gaps, Map<String, SkillStrength> strengths,
+            List<SkillRoundScore> roundScores) {
+        if (transcript.isEmpty()) {
+            return;
+        }
+        String activeSkill = null;
+        String activeCompetency = null;
+        Map<String, List<Integer>> scoresBySkill = new LinkedHashMap<>();
+        Map<String, String> labelByKey = new LinkedHashMap<>();
+        Map<String, List<String>> notesByKey = new LinkedHashMap<>();
+
+        for (VoiceConversationEntry entry : transcript) {
+            if (entry.getRole() != ConversationRole.CANDIDATE) {
+                if (entry.getSkill() != null && !entry.getSkill().isBlank()) {
+                    activeSkill = entry.getSkill().trim();
+                } else if (entry.getTopic() != null && !entry.getTopic().isBlank()) {
+                    activeSkill = entry.getTopic().trim();
+                } else {
+                    activeSkill = null;
+                }
+                activeCompetency = entry.getCompetency() != null && !entry.getCompetency().isBlank()
+                        ? entry.getCompetency().trim()
+                        : null;
+                continue;
+            }
+            if (activeSkill == null) {
+                continue;
+            }
+            String k = key(activeSkill);
+            if (k.isEmpty()) {
+                continue;
+            }
+            labelByKey.putIfAbsent(k, activeSkill);
+            String label = activeCompetency != null ? activeCompetency : activeSkill;
+
+            if (entry.getContent() != null && SKIPPED_CONTENT.equalsIgnoreCase(entry.getContent().trim())) {
+                notesByKey.computeIfAbsent(k, x -> new ArrayList<>())
+                        .add("From transcript: skipped question on " + label + ".");
+                scoresBySkill.computeIfAbsent(k, x -> new ArrayList<>()).add(0);
+                continue;
+            }
+            if (Boolean.TRUE.equals(entry.getCodeMismatch())) {
+                notesByKey.computeIfAbsent(k, x -> new ArrayList<>())
+                        .add("From transcript: submitted code did not match the asked problem on " + label + ".");
+            }
+            Integer rating = entry.getReviewedScore() != null ? entry.getReviewedScore() : entry.getAnswerScore();
+            if (rating != null) {
+                scoresBySkill.computeIfAbsent(k, x -> new ArrayList<>()).add(rating);
+                if (rating < 7) {
+                    String snippet = shorten(entry.getContent(), 110);
+                    String detail = snippet.isEmpty()
+                            ? "From transcript (" + label + "): scored " + rating + "/10."
+                            : "From transcript (" + label + ", " + rating + "/10): \"" + snippet + "\"";
+                    notesByKey.computeIfAbsent(k, x -> new ArrayList<>()).add(detail);
+                }
+            }
+        }
+
+        for (Map.Entry<String, String> e : labelByKey.entrySet()) {
+            String k = e.getKey();
+            String skillName = e.getValue();
+            List<Integer> ratings = scoresBySkill.getOrDefault(k, List.of());
+            List<String> notes = notesByKey.getOrDefault(k, List.of());
+
+            GapBuilder existingGap = gaps.get(k);
+            if (existingGap != null) {
+                notes.stream().limit(3).forEach(existingGap.evidence::add);
+                if (existingGap.score == null && !ratings.isEmpty()) {
+                    existingGap.score = (int) Math.round(ratings.stream().mapToInt(Integer::intValue).average().orElse(0) * 10);
+                }
+                continue;
+            }
+            if (strengths.containsKey(k) || ratings.isEmpty()) {
+                continue;
+            }
+            int pct = (int) Math.round(ratings.stream().mapToInt(Integer::intValue).average().orElse(0) * 10);
+            roundScores.add(new SkillRoundScore(skillName, stage, pct));
+            if (pct >= TARGET_SCORE) {
+                strengths.put(k, new SkillStrength(skillName, pct, stage,
+                        "Scored " + pct + "/100 across " + ratings.size() + " interview transcript answer(s)."));
+            } else {
+                GapBuilder g = new GapBuilder(skillName, stage);
+                g.score = pct;
+                notes.stream().limit(3).forEach(g.evidence::add);
+                if (g.evidence.isEmpty()) {
+                    g.evidence.add("Scored " + pct + "/100 across " + ratings.size() + " interview transcript answer(s).");
+                }
+                gaps.put(k, g);
+            }
+        }
+    }
+
+    private static String shorten(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String clean = text.replaceAll("\\s+", " ").trim();
+        return clean.length() <= max ? clean : clean.substring(0, max - 1) + "…";
     }
 
     private List<CandidateInterviewSchedule> evaluatedInterviews(String email) {

@@ -18,10 +18,12 @@ import com.rightpath.dto.learning.LearningDtos.AccessPreview;
 import com.rightpath.dto.learning.LearningDtos.AccessPreviewRequest;
 import com.rightpath.dto.learning.LearningDtos.CandidateAccessUpdate;
 import com.rightpath.dto.learning.LearningDtos.CandidateAccessView;
+import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestUpdate;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.CandidateAccessAdminService;
+import com.rightpath.service.learning.LearningTrackingService;
 
 import jakarta.validation.Valid;
 
@@ -38,10 +40,13 @@ public class LearningAdminController {
 
     private final CandidateAccessAdminService access;
     private final CareerService career;
+    private final LearningTrackingService tracking;
 
-    public LearningAdminController(CandidateAccessAdminService access, CareerService career) {
+    public LearningAdminController(CandidateAccessAdminService access, CareerService career,
+            LearningTrackingService tracking) {
         this.access = access;
         this.career = career;
+        this.tracking = tracking;
     }
 
     /** The Manage Access drawer: L1-L4 result visibility, per-job overrides, and the Learn / Grow / Career plans. */
@@ -60,6 +65,13 @@ public class LearningAdminController {
     @PostMapping("/access/preview")
     public AccessPreview preview(@RequestParam String email, @Valid @RequestBody AccessPreviewRequest request) {
         return access.preview(email, request);
+    }
+
+    /** Candidate learning progress, per-skill mastery & MCQ scores, and daily learning/assessment log. */
+    @GetMapping("/progress")
+    public List<AdminCandidateLearningSummary> candidateProgress(@RequestParam String email,
+            @RequestParam(required = false) String jobPrefix) {
+        return tracking.candidateProgress(email, jobPrefix);
     }
 
     @GetMapping("/support")
