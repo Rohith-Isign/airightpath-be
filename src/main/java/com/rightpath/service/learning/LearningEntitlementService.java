@@ -18,7 +18,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.rightpath.dto.learning.LearningDtos.BulkAccessRequest;
+import com.rightpath.dto.learning.LearningDtos.BulkAccessResponse;
 import com.rightpath.dto.learning.LearningDtos.CandidateAccessUpdate;
+import com.rightpath.dto.learning.LearningDtos.CandidateJobAccessRow;
 import com.rightpath.dto.learning.LearningDtos.EntitlementView;
 import com.rightpath.dto.learning.LearningDtos.JobResultVisibility;
 import com.rightpath.dto.learning.LearningDtos.ResultVisibility;
@@ -118,12 +121,22 @@ public class LearningEntitlementService {
 
     // ── Result visibility ─────────────────────────────────────────────────
 
-    /** The levels the candidate may see for one job: the job override, else their setting, else the default. */
+    /**
+     * The levels the candidate may see for one job.
+     * Once per-job overrides exist for a candidate (e.g. released from Admin → Release Results & Plans),
+     * only jobs with explicit overrides are visible; other jobs default to {@code resultsVisibleByDefault}
+     * (false) so global flags never leak unreleased jobs.
+     */
     @Transactional(readOnly = true)
     public Set<ResultLevel> visibleLevels(String email, String jobPrefix) {
-        ResultVisibility base = baseVisibility(repository.findByCandidateEmailIgnoreCase(email).orElse(null));
+        LearningEntitlement e = repository.findByCandidateEmailIgnoreCase(email).orElse(null);
+        List<ResultVisibilityOverride> allOverrides = overrideRepository.findByCandidateEmailIgnoreCase(email);
         ResultVisibilityOverride override = jobPrefix == null ? null
-                : overrideRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix).orElse(null);
+                : allOverrides.stream().filter(o -> jobPrefix.equals(o.getJobPrefix())).findFirst().orElse(null);
+        ResultVisibility base = allOverrides.isEmpty()
+                ? baseVisibility(e)
+                : new ResultVisibility(resultsVisibleByDefault, resultsVisibleByDefault, resultsVisibleByDefault,
+                        resultsVisibleByDefault);
         return resolve(base, override == null ? null
                 : new JobResultVisibility(jobPrefix, null, override.getShowL1(), override.getShowL2(),
                         override.getShowL3(), override.getShowL4()));
@@ -219,6 +232,158 @@ public class LearningEntitlementService {
         log.info("Access for {} changed by {}: [{}] -> [{}], {} job override(s)", email, staffEmail, before,
                 describe(e), overrides.size());
         return toView(e);
+    }
+
+    /** Effective result visibility for one job plus plan switches across a batch of candidates. */
+    @Transactional(readOnly = true)
+    public List<CandidateJobAccessRow> jobAccessRows(String jobPrefix, Collection<String> candidateEmails) {
+        if (jobPrefix == null || jobPrefix.isBlank() || candidateEmails == null || candidateEmails.isEmpty()) {
+            return List.of();
+        }
+        String prefix = jobPrefix.trim();
+        List<String> emails = candidateEmails.stream()
+                .filter(e -> e != null && !e.isBlank())
+                .map(e -> e.trim().toLowerCase(Locale.ROOT))
+                .distinct()
+                .toList();
+        if (emails.isEmpty()) {
+            return List.of();
+        }
+        List<CandidateJobAccessRow> out = new ArrayList<>(emails.size());
+        for (String email : emails) {
+            LearningEntitlement e = repository.findByCandidateEmailIgnoreCase(email).orElse(null);
+            List<ResultVisibilityOverride> allOverrides = overrideRepository.findByCandidateEmailIgnoreCase(email);
+            ResultVisibilityOverride ov = allOverrides.stream()
+                    .filter(o -> prefix.equals(o.getJobPrefix()))
+                    .findFirst()
+                    .orElse(null);
+            ResultVisibility base = allOverrides.isEmpty()
+                    ? baseVisibility(e)
+                    : new ResultVisibility(resultsVisibleByDefault, resultsVisibleByDefault, resultsVisibleByDefault,
+                            resultsVisibleByDefault);
+            Set<ResultLevel> effective = resolve(base, ov == null ? null
+                    : new JobResultVisibility(prefix, null, ov.getShowL1(), ov.getShowL2(), ov.getShowL3(),
+                            ov.getShowL4()));
+            boolean learn = e != null && planOn(e, LearningTier.LEARN);
+            boolean grow = e != null && planOn(e, LearningTier.GROW);
+            boolean career = e != null && planOn(e, LearningTier.CAREER);
+            LocalDateTime updatedAt = ov != null && ov.getUpdatedAt() != null
+                    ? (e != null && e.getUpdatedAt() != null && e.getUpdatedAt().isAfter(ov.getUpdatedAt())
+                            ? e.getUpdatedAt()
+                            : ov.getUpdatedAt())
+                    : (e != null ? e.getUpdatedAt() : null);
+            String updatedBy = ov != null && ov.getUpdatedBy() != null
+                    ? ov.getUpdatedBy()
+                    : (e != null ? e.getUpdatedBy() : null);
+            out.add(new CandidateJobAccessRow(email, learn, grow, career,
+                    effective.contains(ResultLevel.L1), effective.contains(ResultLevel.L2),
+                    effective.contains(ResultLevel.L3), effective.contains(ResultLevel.L4),
+                    updatedBy, updatedAt));
+        }
+        return out;
+    }
+
+    /**
+     * Releases/hides specific result levels for ONE job and/or enables/disables Learn, Grow, Career
+     * for the selected candidates. Null fields remain unchanged; other jobs stay untouched.
+     */
+    @Transactional
+    public BulkAccessResponse bulkUpdateForJob(BulkAccessRequest request, String staffEmail) {
+        String prefix = request.jobPrefix().trim();
+        boolean touchResults = request.showL1() != null || request.showL2() != null
+                || request.showL3() != null || request.showL4() != null;
+        boolean touchPlans = request.learnEnabled() != null || request.growEnabled() != null
+                || request.careerEnabled() != null;
+        if (!touchResults && !touchPlans) {
+            throw new IllegalArgumentException("Select at least one result level or plan change to apply.");
+        }
+        List<String> emails = request.candidateEmails().stream()
+                .filter(e -> e != null && !e.isBlank())
+                .map(e -> e.trim().toLowerCase(Locale.ROOT))
+                .distinct()
+                .toList();
+        LocalDateTime now = LocalDateTime.now();
+        int updated = 0;
+        int skipped = 0;
+        List<String> processed = new ArrayList<>();
+
+        for (String email : emails) {
+            if (usersRepository.findByEmail(email).isEmpty()) {
+                skipped++;
+                continue;
+            }
+            if (touchPlans) {
+                LearningEntitlement e = repository.findByCandidateEmailIgnoreCase(email).orElseGet(() -> {
+                    LearningEntitlement created = new LearningEntitlement();
+                    created.setCandidateEmail(email);
+                    created.setShowL1(resultsVisibleByDefault);
+                    created.setShowL2(resultsVisibleByDefault);
+                    created.setShowL3(resultsVisibleByDefault);
+                    created.setShowL4(resultsVisibleByDefault);
+                    created.setCreatedAt(now);
+                    return created;
+                });
+                boolean learn = request.learnEnabled() != null ? request.learnEnabled() : planOn(e, LearningTier.LEARN);
+                boolean grow = request.growEnabled() != null ? request.growEnabled() : planOn(e, LearningTier.GROW);
+                boolean career = request.careerEnabled() != null ? request.careerEnabled()
+                        : planOn(e, LearningTier.CAREER);
+                e.setLearnEnabled(learn);
+                e.setGrowEnabled(grow);
+                e.setCareerEnabled(career);
+                e.setTier(summaryTier(learn, grow, career));
+                if (!learn && !grow && !career) {
+                    e.setExpiresAt(null);
+                }
+                e.setUpdatedBy(staffEmail);
+                e.setUpdatedAt(now);
+                repository.save(e);
+            }
+            if (touchResults) {
+                // Keep global flags off once results are managed per job via Release Results & Plans,
+                // so other jobs never leak into /candidate/results unexpectedly.
+                LearningEntitlement e = repository.findByCandidateEmailIgnoreCase(email).orElse(null);
+                if (e != null && (Boolean.TRUE.equals(e.getShowL1()) || Boolean.TRUE.equals(e.getShowL2())
+                        || Boolean.TRUE.equals(e.getShowL3()) || Boolean.TRUE.equals(e.getShowL4()))) {
+                    e.setShowL1(resultsVisibleByDefault);
+                    e.setShowL2(resultsVisibleByDefault);
+                    e.setShowL3(resultsVisibleByDefault);
+                    e.setShowL4(resultsVisibleByDefault);
+                    e.setUpdatedBy(staffEmail);
+                    e.setUpdatedAt(now);
+                    repository.save(e);
+                }
+                ResultVisibilityOverride ov = overrideRepository
+                        .findByCandidateEmailIgnoreCaseAndJobPrefix(email, prefix)
+                        .orElseGet(() -> {
+                            ResultVisibilityOverride created = new ResultVisibilityOverride();
+                            created.setCandidateEmail(email);
+                            created.setJobPrefix(prefix);
+                            return created;
+                        });
+                if (request.showL1() != null) {
+                    ov.setShowL1(request.showL1());
+                }
+                if (request.showL2() != null) {
+                    ov.setShowL2(request.showL2());
+                }
+                if (request.showL3() != null) {
+                    ov.setShowL3(request.showL3());
+                }
+                if (request.showL4() != null) {
+                    ov.setShowL4(request.showL4());
+                }
+                ov.setUpdatedBy(staffEmail);
+                ov.setUpdatedAt(now);
+                overrideRepository.save(ov);
+            }
+            processed.add(email);
+            updated++;
+        }
+
+        log.info("Bulk access update by {} for job {}: updated={}, skipped={}, L1={}, L2={}, L3={}, L4={}, learn={}, grow={}, career={}",
+                staffEmail, prefix, updated, skipped, request.showL1(), request.showL2(), request.showL3(),
+                request.showL4(), request.learnEnabled(), request.growEnabled(), request.careerEnabled());
+        return new BulkAccessResponse(prefix, updated, skipped, jobAccessRows(prefix, processed));
     }
 
     private void replaceOverrides(String email, List<JobResultVisibility> requested, String staffEmail,
