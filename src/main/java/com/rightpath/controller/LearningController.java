@@ -310,12 +310,13 @@ public class LearningController {
 
     @PostMapping("/grow/start")
     public ProfessorSessionView growStart(@Valid @RequestBody GrowStartRequest request, Authentication auth) {
-        return professor.start(auth.getName(), request.topicId());
+        return professor.start(auth.getName(), request.topicId(), request.language(), request.difficulty());
     }
 
     @PostMapping("/grow/respond")
     public ProfessorSessionView growRespond(@Valid @RequestBody GrowRespondRequest request, Authentication auth) {
-        return professor.respond(auth.getName(), request.sessionId(), request.answerText());
+        return professor.respond(auth.getName(), request.sessionId(), request.answerText(), request.language(),
+                request.difficulty());
     }
 
     @PostMapping("/grow/end")
@@ -400,7 +401,7 @@ public class LearningController {
             Authentication auth) {
         String email = auth.getName();
         String question = request.question().trim();
-        String replyText = professor.speakReply(email, question, request.history());
+        String replyText = professor.speakReply(email, question, request.history(), request.language());
         String audioBase64 = textToSpeechService.generateTTSBase64(replyText);
         log.info("Speak with AI ask turn for {}: questionChars={}, replyChars={}, hasAudio={}",
                 email, question.length(), replyText.length(), audioBase64 != null);

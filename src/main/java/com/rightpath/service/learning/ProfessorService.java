@@ -71,6 +71,16 @@ public class ProfessorService {
 
     /** Opens a session on a topic, or resumes the one already open there. */
     public ProfessorSessionView start(String email, String topicId) {
+        return start(email, topicId, null);
+    }
+
+    /** Opens a session on a topic in the requested language, or resumes the one already open there. */
+    public ProfessorSessionView start(String email, String topicId, String language) {
+        return start(email, topicId, language, null);
+    }
+
+    /** Opens a session on a topic with optional language and difficulty level, or resumes the one already open there. */
+    public ProfessorSessionView start(String email, String topicId, String language, String difficulty) {
         entitlements.require(email, LearningTier.GROW);
         LearningTopic topic = tx.execute(s -> planService.ownTopic(email, topicId));
 
@@ -82,17 +92,28 @@ public class ProfessorService {
         }
 
         String prompt = """
-                You are the AI Professor: a warm, expert one-to-one coach. Start a coaching session.
+                You are the AI Professor: a warm, expert one-to-one coach guiding a student step by step.
                 Topic: "%s" (skill: %s). Objectives: %s
                 What this candidate's interview showed they need: %s
+                %s%s
+                We teach this concept in 5 interactive steps:
+                Step 1: Core Idea & Why It Matters
+                Step 2: Real-World / Code Example
+                Step 3: Common Mistakes & Interview Traps
+                Step 4: Quick Understanding Check
+                Step 5: Apply in an Interview Scenario
 
-                Greet them in one sentence, explain the single most important idea of this topic in simple terms with
-                a short concrete example (under 120 words), then ask ONE open question that checks they understood
-                it. Speak naturally, as in a conversation; this text may be read aloud.
-                JSON shape: {"content":"<your opening message ending with the question>"}
+                Start with **Step 1 (Core Idea)**:
+                Greet the candidate in one warm sentence, briefly outline what we will cover step by step,
+                explain the single most important idea of this topic in simple terms with one tiny analogy (under 110 words),
+                and end with ONE easy interactive question checking whether it clicks before moving to Step 2.
+                Speak naturally as in a live voice conversation; avoid awkward markdown bullets.
+                JSON shape: {"content":"<your opening Step 1 message ending with the question>"}
                 """.formatted(topic.getTitle(), topic.getSkillName(),
                 String.join("; ", planService.objectives(topic)),
-                topic.getEvidence() == null ? "general gap" : topic.getEvidence());
+                topic.getEvidence() == null ? "general gap" : topic.getEvidence(),
+                languageInstruction(language),
+                difficultyInstruction(difficulty, null));
         String opening = LearningAi.text(ai.askJson(prompt, TIMEOUT_SECONDS), "content",
                 "Let's work on " + topic.getTitle() + ". In your own words, what do you already know about it?");
 
@@ -114,6 +135,17 @@ public class ProfessorService {
 
     /** Takes the candidate's answer; returns the session with the feedback and the next step. */
     public ProfessorSessionView respond(String email, String sessionId, String answerText) {
+        return respond(email, sessionId, answerText, null);
+    }
+
+    /** Takes the candidate's answer in the requested language; returns the session with feedback and the next step. */
+    public ProfessorSessionView respond(String email, String sessionId, String answerText, String language) {
+        return respond(email, sessionId, answerText, language, null);
+    }
+
+    /** Takes the candidate's answer with optional language and adaptive difficulty level. */
+    public ProfessorSessionView respond(String email, String sessionId, String answerText, String language,
+            String difficulty) {
         entitlements.require(email, LearningTier.GROW);
         String answer = answerText.trim();
         ProfessorSession session = tx.execute(s -> ownSession(email, sessionId));
@@ -127,30 +159,58 @@ public class ProfessorService {
         }
         boolean lastAnswer = answers + 1 >= MAX_ANSWERS;
 
+        String previousLevel = turns.stream()
+                .filter(t -> "candidate".equals(t.role()) && t.understandingLevel() != null)
+                .reduce((first, second) -> second)
+                .map(ProfessorTurn::understandingLevel)
+                .orElse(null);
+
         StringBuilder transcript = new StringBuilder();
         for (ProfessorTurn t : turns.subList(Math.max(0, turns.size() - HISTORY_TURNS), turns.size())) {
             transcript.append("professor".equals(t.role()) ? "Professor: " : "Candidate: ").append(t.content())
                     .append('\n');
         }
+        long strongOrDeveloping = turns.stream()
+                .filter(t -> "candidate".equals(t.role())
+                        && ("STRONG".equals(t.understandingLevel()) || "DEVELOPING".equals(t.understandingLevel())))
+                .count();
+        int stepNumber = (int) Math.min(5, 1 + strongOrDeveloping);
+        String stepLabel = switch (stepNumber) {
+            case 1 -> "Step 1: Core Idea & Why It Matters";
+            case 2 -> "Step 2: Real-World / Code Example";
+            case 3 -> "Step 3: Common Mistakes & Interview Traps";
+            case 4 -> "Step 4: Quick Understanding Check";
+            default -> "Step 5: Apply in an Interview Scenario";
+        };
+
         String prompt = """
-                You are the AI Professor in a one-to-one coaching session on "%s" (skill: %s).
+                You are the AI Professor in an interactive step-by-step coaching session on "%s" (skill: %s).
+                Current teaching step: %s
                 Objectives: %s
                 Conversation so far:
                 %s
-                The candidate's answer to your last question:
+                The candidate's response:
                 %s
-
-                1. Judge the answer: "STRONG" (correct and well explained), "DEVELOPING" (partly right or vague) or
+                %s%s
+                1. Judge the response: "STRONG" (correct and well explained), "DEVELOPING" (partly right or vague) or
                    "NEEDS_REVIEW" (wrong, missing or "I don't know"). Judge only the content.
-                2. Give feedback: what was right, what was missing or wrong, and the correct idea, in under 80 words.
-                3. Adapt: if NEEDS_REVIEW, re-explain more simply with a new example and ask an easier question on the
-                   same idea; if DEVELOPING, fill the gap and ask a follow-up; if STRONG, move to a harder or more
-                   applied question on the next objective.%s
-                Ask exactly ONE question. Conversational tone; this may be read aloud.
+                2. Give encouraging feedback: what was right, what was missing or wrong, and the clear fix (under 70 words).
+                3. Guide the next step interactively:
+                   - If NEEDS_REVIEW: stay on the current idea, re-explain it step by step more simply with a new analogy,
+                     and ask an easier checkpoint question.
+                   - If DEVELOPING: clarify the missing piece cleanly, then introduce the next step (%s) briefly with one
+                     follow-up question.
+                   - If STRONG: celebrate briefly and advance smoothly to the next step with a concrete example or a
+                     slightly harder applied question.%s
+                Ask exactly ONE question. Conversational, easy to listen to aloud; avoid cluttered formatting.
                 JSON shape: {"understandingLevel":"<STRONG|DEVELOPING|NEEDS_REVIEW>","coachingTip":"<one short tip>",
-                "content":"<your feedback followed by the next explanation and question>"}
+                "content":"<your feedback followed by the step-by-step explanation and question>"}
                 """.formatted(session.getTopicTitle(), session.getSkillName(),
+                stepLabel,
                 String.join("; ", objectivesFor(email, session)), transcript, LearningAi.candidateInput(answer),
+                languageInstruction(language),
+                difficultyInstruction(difficulty, previousLevel),
+                stepLabel,
                 lastAnswer ? "\nThis is the last exchange: give the feedback, then close warmly with one line on what"
                         + " to practise next instead of asking a new question." : "");
         JsonNode reply = ai.askJson(prompt, TIMEOUT_SECONDS);
@@ -240,6 +300,14 @@ public class ProfessorService {
      * Answers a candidate's spoken question directly as Prof. Aria without altering scored sessions.
      */
     public String speakReply(String email, String question, List<SpeakTurn> history) {
+        return speakReply(email, question, history, null);
+    }
+
+    /**
+     * Answers a candidate's spoken question or doubt directly as Prof. Aria in the requested language
+     * without altering scored sessions.
+     */
+    public String speakReply(String email, String question, List<SpeakTurn> history, String language) {
         entitlements.require(email, LearningTier.GROW);
         String trimmedQuestion = question == null ? "" : question.trim();
         if (trimmedQuestion.isEmpty()) {
@@ -267,14 +335,15 @@ public class ProfessorService {
                 %s
                 Candidate's latest spoken question or message:
                 %s
-
+                %s
                 Answer directly, accurately, and naturally as if speaking face-to-face. Give one short concrete example
                 when helpful, keep your reply under 100 words, avoid markdown bullets or formatting that sounds awkward
                 read aloud, and invite their next question briefly.
                 JSON shape: {"reply":"<your spoken response>"}
                 """.formatted(
                 conversation.isEmpty() ? "(first turn)\n" : conversation,
-                LearningAi.candidateInput(trimmedQuestion));
+                LearningAi.candidateInput(trimmedQuestion),
+                languageInstruction(language));
 
         JsonNode reply = ai.askJson(prompt, TIMEOUT_SECONDS);
         String answer = LearningAi.text(reply, "reply",
@@ -322,6 +391,32 @@ public class ProfessorService {
 
     private static ProfessorTurn turn(String role, String content, String level, String tip) {
         return new ProfessorTurn(UUID.randomUUID().toString(), role, content, LocalDateTime.now(), level, tip);
+    }
+
+    private static String languageInstruction(String language) {
+        if (language == null || language.isBlank()) {
+            return "";
+        }
+        String trimmed = language.trim();
+        if (trimmed.equalsIgnoreCase("en") || trimmed.equalsIgnoreCase("english")
+                || trimmed.toLowerCase(Locale.ROOT).startsWith("en-")) {
+            return "";
+        }
+        return "\nIMPORTANT: Reply in " + trimmed
+                + " using natural spoken phrasing (keep standard technical/programming terms in English when helpful).\n";
+    }
+
+    private static String difficultyInstruction(String difficulty, String previousLevel) {
+        String norm = difficulty == null ? "ADAPTIVE" : difficulty.trim().toUpperCase(Locale.ROOT);
+        return switch (norm) {
+            case "BEGINNER" -> "\nDIFFICULTY LEVEL: BEGINNER — use very simple analogies, short jargon-free explanations, and foundational conceptual questions.\n";
+            case "INTERMEDIATE" -> "\nDIFFICULTY LEVEL: INTERMEDIATE — cover practical usage, common mistakes, and real project scenarios.\n";
+            case "ADVANCED" -> "\nDIFFICULTY LEVEL: ADVANCED — focus on trade-offs, edge cases, architecture, debugging, and production-level interview depth.\n";
+            default -> previousLevel == null
+                    ? "\nDIFFICULTY LEVEL: ADAPTIVE — start at an approachable intermediate level and adapt based on the candidate's answer.\n"
+                    : "\nDIFFICULTY LEVEL: ADAPTIVE — previous understanding was " + previousLevel
+                            + "; lower difficulty with simpler examples for NEEDS_REVIEW, maintain depth for DEVELOPING, and raise to harder applied questions for STRONG.\n";
+        };
     }
 
     private static String normaliseLevel(String level) {

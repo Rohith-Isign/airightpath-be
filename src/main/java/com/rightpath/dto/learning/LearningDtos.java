@@ -380,10 +380,17 @@ public final class LearningDtos {
             LocalDateTime endedAt) {
     }
 
-    public record GrowStartRequest(@NotBlank String topicId) {
+    public record GrowStartRequest(
+            @NotBlank String topicId,
+            @Size(max = 40) String language,
+            @Size(max = 20) String difficulty) {
     }
 
-    public record GrowRespondRequest(@NotBlank String sessionId, @NotBlank @Size(max = 4000) String answerText) {
+    public record GrowRespondRequest(
+            @NotBlank String sessionId,
+            @NotBlank @Size(max = 4000) String answerText,
+            @Size(max = 40) String language,
+            @Size(max = 20) String difficulty) {
     }
 
     public record GrowEndRequest(@NotBlank String sessionId) {
@@ -397,7 +404,8 @@ public final class LearningDtos {
 
     public record SpeakProfessorRequest(
             @NotBlank @Size(max = 4000) String question,
-            List<SpeakTurn> history) {
+            List<SpeakTurn> history,
+            @Size(max = 40) String language) {
     }
 
     public record SpeakProfessorResponse(
