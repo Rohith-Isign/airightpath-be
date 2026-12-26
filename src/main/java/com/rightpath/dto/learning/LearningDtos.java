@@ -1,5 +1,6 @@
 package com.rightpath.dto.learning;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -199,7 +200,9 @@ public final class LearningDtos {
             List<String> visibleLevels,
             // Every assessed (skill, round, score), newest round first; the roadmap pivots it per skill.
             List<SkillRoundScore> roundScores,
-            String disclaimer) {
+            String disclaimer,
+            // Exact skills configured by admin on the Job Post (JobPost.keySkills), never parsed from job description.
+            List<String> requiredSkills) {
     }
 
     /** A job the candidate has results for, so has something to learn from. */
@@ -541,5 +544,64 @@ public final class LearningDtos {
     }
 
     public record SupportRequestUpdate(String status, String assignedTo, @Size(max = 4000) String followUp) {
+    }
+
+    // ── Admin: candidate learning progress & daily assessment tracking ────
+
+    public record AdminSkillProgress(
+            String skillName,
+            Integer baselineScore,
+            int topicsTotal,
+            int topicsCompleted,
+            int topicsInProgress,
+            int percentComplete,
+            Integer avgTestScore,
+            Integer latestRetestScore,
+            String status) {
+    }
+
+    public record AdminDailyActivity(
+            LocalDate date,
+            int topicsStarted,
+            int topicsCompleted,
+            int testsTaken,
+            int testsPassed,
+            Integer avgTestScore,
+            int practiceAttempted,
+            int practiceSolved) {
+    }
+
+    public record AdminTestAttempt(
+            String testId,
+            String kind,
+            String topicTitle,
+            String skillName,
+            Integer score,
+            Integer correctCount,
+            int totalQuestions,
+            Boolean passed,
+            LocalDateTime submittedAt) {
+    }
+
+    public record AdminCandidateLearningSummary(
+            String candidateEmail,
+            String jobPrefix,
+            String jobTitle,
+            boolean hasPlan,
+            LocalDateTime generatedAt,
+            int topicsTotal,
+            int topicsCompleted,
+            int topicsInProgress,
+            int percentComplete,
+            int testsTaken,
+            int testsPassed,
+            Integer avgTestScore,
+            int practiceAnswered,
+            int practiceCorrect,
+            int currentStreakDays,
+            List<String> requiredSkills,
+            List<AdminSkillProgress> skills,
+            List<AdminDailyActivity> dailyActivity,
+            List<AdminTestAttempt> recentTests) {
     }
 }

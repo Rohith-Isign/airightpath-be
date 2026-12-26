@@ -289,9 +289,12 @@ public class PracticeGenerator {
 
     // ── Tutorial chapter ──────────────────────────────────────────────────
 
+    /** Bumped whenever the chapter prompt is meaningfully upgraded; opened legacy chapters auto-upgrade once. */
+    public static final int CURRENT_LESSON_VERSION = 2;
+
     /** A chapter as stored (navigation is added when it is served). */
     public record StoredLesson(String intro, List<LessonSection> sections, List<String> keyPoints,
-            List<String> commonMistakes, List<InterviewQa> interviewQuestions) {
+            List<String> commonMistakes, List<InterviewQa> interviewQuestions, Integer version) {
     }
 
     private static final int LESSON_TIMEOUT_SECONDS = 180;
@@ -306,21 +309,31 @@ public class PracticeGenerator {
     public StoredLesson lesson(Subject subject, Topic topic) {
         boolean runnable = subject.hasCoding();
         String lang = runnable ? subject.referenceLanguage() : exampleLanguage(subject);
-        String prompt = "You write a tutorial chapter for beginners (job seekers who are weak in this subject), "
-                + "in the clear, short style of W3Schools.\n"
+        String prompt = "You write a deep, beginner-friendly tutorial chapter for job seekers preparing for "
+                + "technical interviews. Do NOT give brief 1-2 line summaries.\n"
                 + "Subject: " + subject.title() + "\nChapter: " + topic.title() + "\nCover: " + topic.focus()
                 + "\nLevel: " + topic.level().name().toLowerCase(Locale.ROOT) + "\n\n"
-                + "Rules:\n- Simple sentences, one idea per section, 4 to 7 sections, from basic to deeper.\n"
-                + "- Each section: a heading, a short explanation (light markdown: **bold**, `code`, bullet lists), "
-                + "and usually one small example with a one-paragraph \"example explained\".\n"
+                + "Rules:\n- Clear, thorough progression from basic to deeper: 5 to 7 sections.\n"
+                + "- Each section's \"body\": write a rich, deep explanation (2 to 4 clear paragraphs plus bullet "
+                + "lists using **bold** and `code`) covering: plain-English definition & real-world analogy, "
+                + "how it works under the hood, key rules/syntax, and practical trade-offs (when to use vs avoid).\n"
+                + "- Each section's \"example\": put clear inline comments RIGHT INSIDE the code explaining each "
+                + "important line in plain English (`#` comments for python/yaml/bash/text, `--` for sql, `//` for "
+                + "java/javascript/typescript/c/cpp), numbered where helpful (e.g. `// 1. ...` or `# 1. ...`), AND "
+                + "provide a guided line-by-line \"explanation\" that explains what the code does overall, walks "
+                + "through why each key line is written in execution order (referencing line numbers or exact statements "
+                + "with `backticks`), and notes what would break or change if a key line were omitted.\n"
                 + (runnable
                         ? "- Every example is a COMPLETE " + languageName(lang) + " program"
                                 + ("java".equals(lang) ? " with a public class named Main" : "")
                                 + " that reads no input and prints its result, so it can be run as is.\n"
                         : conceptExampleRule(subject, lang))
-                + "- Then 5 key points, 3 common mistakes beginners make, and 4 interview questions freshers are asked "
-                + "on this chapter with short model answers.\n\n"
-                + "JSON shape:\n{\"intro\":\"2-3 sentences\",\"sections\":[{\"heading\":\"...\",\"body\":\"...\","
+                + "- Then 5 to 7 key points, 3 to 4 common mistakes beginners make (with why it happens and the fix), "
+                + "and 4 interview questions freshers are asked on this chapter. For each interview question, write a "
+                + "clear, thorough, interview-ready answer (4 to 6 sentences): start with a direct definition, explain "
+                + "how and why it works under the hood, include a concise real-world use case or inline code snippet "
+                + "when relevant (use `backticks`), and end with a common pitfall or follow-up tip interviewers look for.\n\n"
+                + "JSON shape:\n{\"intro\":\"3-5 clear sentences\",\"sections\":[{\"heading\":\"...\",\"body\":\"...\","
                 + "\"example\":{\"code\":\"...\",\"explanation\":\"...\"}}],\"keyPoints\":[\"...\"],"
                 + "\"commonMistakes\":[\"...\"],\"interviewQuestions\":[{\"question\":\"...\",\"answer\":\"...\"}]}";
         JsonNode root = ai.askJson(prompt, LESSON_TIMEOUT_SECONDS);
@@ -352,7 +365,7 @@ public class PracticeGenerator {
             }
         }
         return new StoredLesson(LearningAi.text(root, "intro", ""), sections, LearningAi.strings(root, "keyPoints"),
-                LearningAi.strings(root, "commonMistakes"), qa);
+                LearningAi.strings(root, "commonMistakes"), qa, CURRENT_LESSON_VERSION);
     }
 
     /** The real output of an example, or null when it does not compile, crashes or prints nothing. */

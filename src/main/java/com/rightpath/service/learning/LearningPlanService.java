@@ -18,6 +18,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rightpath.dto.learning.LearningDtos.CodeExample;
 import com.rightpath.dto.learning.LearningDtos.Exercise;
 import com.rightpath.dto.learning.LearningDtos.LessonSection;
@@ -70,14 +71,16 @@ public class LearningPlanService {
 
     private static final Logger log = LoggerFactory.getLogger(LearningPlanService.class);
 
-    /** How many gaps a plan covers. More than this is a list, not a plan. */
-    static final int MAX_GAPS_IN_PLAN = 8;
+    /** Include every admin-entered job skill (up to 30) so no required skill is silently dropped. */
+    static final int MAX_GAPS_IN_PLAN = 30;
     /** One topic per upskill stage: FOUNDATION, INTERMEDIATE, ADVANCED. */
     static final int MAX_TOPICS_PER_SKILL = 3;
     static final List<String> PROGRAM_STAGES = List.of("FOUNDATION", "INTERMEDIATE", "ADVANCED");
     static final Duration REGENERATE_COOLDOWN = Duration.ofMinutes(10);
     private static final int PLAN_TIMEOUT_SECONDS = 120;
     private static final int LESSON_TIMEOUT_SECONDS = 150;
+    /** Bumped whenever the lesson prompt is meaningfully upgraded; older stored lessons auto-upgrade once. */
+    static final int CURRENT_LESSON_VERSION = 2;
 
     private final LearningPlanRepository planRepository;
     private final LearningTopicRepository topicRepository;
@@ -101,10 +104,14 @@ public class LearningPlanService {
 
     // ── Plan ──────────────────────────────────────────────────────────────
 
-    /** The candidate's plan for a job, or 404 when none has been generated yet. */
+    /** The candidate's plan for a job, or 404 when none has been generated yet or admin has not released access. */
     @Transactional(readOnly = true)
     public PlanView getPlan(String email, String jobPrefix) {
         entitlements.requireAny(email, LearningTier.LEARN, LearningTier.GROW);
+        if (entitlements.visibleLevels(email, jobPrefix).isEmpty()) {
+            throw new ResourceNotFoundException(
+                    "Results and roadmap access for " + jobPrefix + " have not been enabled by the administrator yet.");
+        }
         LearningPlan plan = planRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix)
                 .orElseThrow(() -> new ResourceNotFoundException("No learning plan yet for " + jobPrefix));
         return toView(plan, latestEvidence(email, jobPrefix));
@@ -118,28 +125,35 @@ public class LearningPlanService {
      */
     public PlanView generatePlan(String email, String jobPrefix, boolean regenerate) {
         entitlements.requireAny(email, LearningTier.LEARN, LearningTier.GROW);
+        if (entitlements.visibleLevels(email, jobPrefix).isEmpty()) {
+            throw new ResourceNotFoundException(
+                    "Results and roadmap access for " + jobPrefix + " have not been enabled by the administrator yet.");
+        }
         var existing = planRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix);
         SkillGapReport report = analyzer.analyze(email, jobPrefix);
 
         if (existing.isPresent()) {
             LearningPlan plan = existing.get();
+            // Once built, a candidate's roadmap is saved permanently — never regenerate unless explicitly asked.
+            if (!regenerate) {
+                return tx.execute(s -> toView(plan, report.evidenceAsOf()));
+            }
             boolean newerEvidence = report.evidenceAsOf() != null
                     && (plan.getEvidenceAsOf() == null || report.evidenceAsOf().isAfter(plan.getEvidenceAsOf()));
             boolean coolingDown = plan.getUpdatedAt() != null
                     && plan.getUpdatedAt().isAfter(LocalDateTime.now().minus(REGENERATE_COOLDOWN));
-            if (!regenerate || (!newerEvidence && coolingDown)) {
+            if (!newerEvidence && coolingDown) {
                 return tx.execute(s -> toView(plan, report.evidenceAsOf()));
             }
         }
 
         if (report.sources().isEmpty()) {
             throw new ResourceNotFoundException(
-                    "There are no evaluated results for this job yet. Your plan is built once an assessment or interview has been scored.");
+                    "There are no released results for " + jobPrefix + " yet. Once the administrator releases your results, you can build your roadmap.");
         }
 
         List<SkillGap> gaps = report.gaps().stream().limit(MAX_GAPS_IN_PLAN).toList();
-        // Every skill already met the bar: the plan is then about stretching the strongest
-        // areas a level further, still drawn from the candidate's own evidence.
+        // Also ensure strong skills from the job posting are tracked in the gap list metadata if needed.
         List<ProposedTopic> proposed = gaps.isEmpty() ? List.of() : proposeTopics(report, gaps);
 
         PlanView saved = tx.execute(status -> savePlan(email, jobPrefix, report, gaps, proposed));
@@ -271,16 +285,26 @@ public class LearningPlanService {
         } catch (AiServiceException e) {
             log.warn("Plan topics fell back to one per gap: {}", e.getMessage());
         }
-        // Any gap the model skipped still gets a topic: the plan must cover every listed gap.
+        // Any gap the model skipped still gets a structured 3-stage path: the plan must cover every listed job skill.
         for (SkillGap g : gaps) {
             boolean covered = out.stream().anyMatch(p -> p.gap == g);
             if (!covered) {
-                out.add(new ProposedTopic(g, g.skillName() + " essentials", 30,
-                        List.of("Explain the core ideas of " + g.skillName(),
-                                "Apply " + g.skillName() + " to a realistic task for this role"),
-                        g.recommendedAction() != null ? g.recommendedAction()
-                                : "Builds the fundamentals of " + g.skillName() + " that your results showed were missing.",
-                        "FOUNDATION"));
+                String action = g.recommendedAction() != null ? g.recommendedAction()
+                        : "Builds core proficiency in " + g.skillName() + " required for this role.";
+                out.add(new ProposedTopic(g, g.skillName() + " Fundamentals", 30,
+                        List.of("Explain the core ideas and terminology of " + g.skillName(),
+                                "Set up and use " + g.skillName() + " for basic tasks"),
+                        action, "FOUNDATION"));
+                out.add(new ProposedTopic(g, "Practical " + g.skillName() + " Workflows", 40,
+                        List.of("Apply " + g.skillName() + " in real-world project scenarios",
+                                "Debug common issues and avoid beginner mistakes"),
+                        "Strengthens hands-on usage of " + g.skillName() + " with guided examples and practice.",
+                        "INTERMEDIATE"));
+                out.add(new ProposedTopic(g, g.skillName() + " Best Practices & Interview Prep", 35,
+                        List.of("Follow production best practices in " + g.skillName(),
+                                "Answer technical interview questions with confidence"),
+                        "Prepares you for deep technical rounds on " + g.skillName() + ".",
+                        "ADVANCED"));
             }
         }
         // Keep the gap order (priority first) and, within a skill, foundation before intermediate before advanced.
@@ -325,22 +349,37 @@ public class LearningPlanService {
     /**
      * The lesson for a topic, written the first time it is opened and kept, so
      * the page reads the same on every visit and costs one model call per topic.
+     * Legacy short lessons saved before {@link #CURRENT_LESSON_VERSION} are
+     * automatically upgraded once on open (falling back safely to the stored
+     * copy if the AI call fails), preserving all candidate progress and notes.
      * Opening a not-started topic marks it in progress. Needs LEARN.
      */
     public LessonView lesson(String email, String topicId) {
         entitlements.require(email, LearningTier.LEARN);
         LearningTopic topic = tx.execute(s -> ownTopic(email, topicId));
-        if (topic.getLessonJson() == null) {
-            JsonNode lesson = ai.askJson(lessonPrompt(topic), LESSON_TIMEOUT_SECONDS);
-            String json = lesson.toString();
-            tx.executeWithoutResult(s -> {
-                LearningTopic fresh = ownTopic(email, topicId);
-                // A second tab may have written it meanwhile; the first lesson written stands.
-                if (fresh.getLessonJson() == null) {
-                    fresh.setLessonJson(json);
-                    topicRepository.save(fresh);
+        boolean hasStored = topic.getLessonJson() != null && !topic.getLessonJson().isBlank();
+        if (needsLessonUpgrade(topic.getLessonJson())) {
+            try {
+                JsonNode lesson = ai.askJson(lessonPrompt(topic), LESSON_TIMEOUT_SECONDS);
+                if (lesson instanceof ObjectNode obj) {
+                    obj.put("lessonVersion", CURRENT_LESSON_VERSION);
                 }
-            });
+                String json = lesson.toString();
+                tx.executeWithoutResult(s -> {
+                    LearningTopic fresh = ownTopic(email, topicId);
+                    // A second tab may have upgraded it meanwhile; keep the first v2 copy.
+                    if (needsLessonUpgrade(fresh.getLessonJson())) {
+                        fresh.setLessonJson(json);
+                        topicRepository.save(fresh);
+                    }
+                });
+            } catch (Exception ex) {
+                if (!hasStored) {
+                    throw ex;
+                }
+                log.warn("Could not auto-upgrade lesson {} to v{}; serving existing stored copy: {}",
+                        topicId, CURRENT_LESSON_VERSION, ex.getMessage());
+            }
         }
         return tx.execute(s -> {
             LearningTopic t = ownTopic(email, topicId);
@@ -354,33 +393,60 @@ public class LearningPlanService {
         });
     }
 
+    private boolean needsLessonUpgrade(String lessonJson) {
+        if (lessonJson == null || lessonJson.isBlank()) {
+            return true;
+        }
+        JsonNode root = ai.parseObject(lessonJson);
+        if (root == null) {
+            return true;
+        }
+        return root.path("lessonVersion").asInt(1) < CURRENT_LESSON_VERSION;
+    }
+
     private String lessonPrompt(LearningTopic topic) {
         return """
-                Write a tutorial page in the style of W3Schools: short sections, plain language, and a small working
-                example in every section, for a job candidate.
+                Write a comprehensive, deeply explained tutorial lesson for a job candidate preparing for
+                technical interviews. Do NOT give brief 1–2 sentence summaries — every concept must be taught
+                clearly, thoroughly, and deeply from first principles to interview mastery.
 
                 Topic: "%s"
                 Skill: "%s"
                 Objectives: %s
                 Why this candidate needs it (from their own interview answers): %s
 
-                Teach from the basics up to what an interviewer for this skill would expect. Address the evidence
-                directly where it says what was missed. Use code examples only where the skill is technical; for
-                non-technical skills use a worked example or a model answer instead, with "language": "text".
-                Keep each code example short (under 25 lines) and correct.
+                Rules:
+                - Address the interview evidence directly where it says what was missed or weak.
+                - Progress smoothly from Basics → Intermediate → Advanced (5 to 7 sections).
+                - In every section's "body", write 3 to 5 clear paragraphs and bullet lists (~180–300 words) covering:
+                  1) Plain-English definition and a relatable real-world analogy
+                  2) How and why it works under the hood (internal mechanics, rules, and constraints)
+                  3) Key syntax, properties, or design patterns (use **bold** and `backticks` for inline code)
+                  4) Practical trade-offs (when to use it vs when not to)
+                - In every section's "example":
+                  * Use code examples where the skill is technical; for non-technical skills use a worked example
+                    or model answer with "language": "text".
+                  * Include clear inline comments RIGHT INSIDE the code snippet explaining each meaningful line
+                    in plain English (use `#` comments for python, shell, yaml, and text; `--` for sql; `//` for
+                    java, javascript, typescript, c, cpp, go, etc.). Prefix major steps like `// 1. ...` or `# 1. ...`
+                    so beginners can trace the logic effortlessly. Keep code complete, correct, and readable (15–35 lines).
+                  * In "explanation", write a guided line-by-line walkthrough explaining what the program accomplishes,
+                    why each key line is written in execution order (referencing exact line statements with `backticks`),
+                    the expected output, and what would break or change if a critical line were omitted.
+                - Use `backticks` cleanly for class/method/keyword names inside tips, keyPoints, useCases, and commonMistakes.
 
                 JSON shape:
-                {"introduction":"<2-3 sentences>",
-                 "sections":[{"heading":"<heading>","body":"<1-3 short paragraphs; use `backticks` for inline code>",
-                   "example":{"language":"<e.g. java, javascript, python, sql, text>","snippet":"<code or worked example>",
-                   "explanation":"<what the example shows>"} or null,
-                   "tip":"<one practical tip or note, or null>"}],
-                 "keyPoints":["<summary bullet>"],
-                 "useCases":["<a real-world situation where this is used at work, one sentence>"],
-                 "commonMistakes":["<mistake and how to avoid it>"],
-                 "exercises":[{"prompt":"<a hands-on task>","hint":"<hint>","solution":"<worked solution>"}]}
-                Give 4 to 6 sections, 4 to 6 key points, 2 to 4 real-world use cases, 2 to 4 common mistakes and
-                2 exercises (practical coding tasks when the skill is technical).
+                {"introduction":"<4-5 clear sentences: what it is, why interviewers test it, real-world relevance, and lesson flow>",
+                 "sections":[{"heading":"<heading>","body":"<deep, multi-paragraph explanation with **bold**, `code`, and bullets>",
+                   "example":{"language":"<e.g. java, javascript, python, sql, text>","snippet":"<complete example with # / // inline comments>",
+                   "explanation":"<detailed line-by-line walkthrough, execution flow, and expected output>"} or null,
+                   "tip":"<practical tip or interviewer insight using `backticks`, or null>"}],
+                 "keyPoints":["<clear summary takeaway (1-2 sentences)>"],
+                 "useCases":["<concrete real-world engineering scenario (1-2 sentences)>"],
+                 "commonMistakes":["<mistake, WHY it happens, and HOW to fix it>"],
+                 "exercises":[{"prompt":"<hands-on task>","hint":"<actionable hint>","solution":"<commented worked solution>"}]}
+                Give 5 to 7 sections, 5 to 7 key points, 3 to 5 real-world use cases, 4 to 5 common mistakes, and
+                2 to 3 exercises (practical coding tasks when the skill is technical).
                 """.formatted(topic.getTitle(), topic.getSkillName(),
                 String.join("; ", objectives(topic)),
                 topic.getEvidence() == null ? "general gap in this skill" : topic.getEvidence());
@@ -479,9 +545,12 @@ public class LearningPlanService {
         return b.toString();
     }
 
-    /** The candidate's plan for a job, or null when none has been built. FREE. */
+    /** The candidate's plan for a job, or null when none has been built or admin has not released results. FREE. */
     @Transactional(readOnly = true)
     public PlanView findPlan(String email, String jobPrefix) {
+        if (entitlements.visibleLevels(email, jobPrefix).isEmpty()) {
+            return null;
+        }
         return planRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix)
                 .map(plan -> toView(plan, latestEvidence(email, jobPrefix))).orElse(null);
     }
