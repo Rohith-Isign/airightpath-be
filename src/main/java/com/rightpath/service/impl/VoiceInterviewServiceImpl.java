@@ -1037,25 +1037,9 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             // complete, a new skill at Basic, and the coding task where one is owed. The plan was only an
             // instruction, and the interviewer left Python half-assessed and started Machine Learning at
             // Intermediate. Checked here, and sent back once if it does not match.
-            if ((current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L2_TECHNICAL
-                    || current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL)
-                    && levelProgression != null && !parsed.closing() && !isClosingQuestion(parsed.spokenText())
-                    && !moreQuestionsWelcome && !closingAsked && current.getTotalQuestionsAsked() > 1
-                    && !resumeQuestion && introductionReask == null && !contextService.inResumePhase(current)
-                    && (parsed.turnKind() == null || parsed.turnKind() == TurnKind.NEW_QUESTION)) {
-                java.util.List<String> required = contextService.requiredSkills(current);
-                com.rightpath.service.InterviewLevelProgression.Expected expected =
-                        current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
-                                ? levelProgression.expectedNextAdvanced(
-                                        historyWithScore(scheduleId, parsed.answerScore()), required,
-                                        template.effectiveMax())
-                                : levelProgression.expectedNext(historyWithScore(scheduleId, parsed.answerScore()),
-                                        required, template.effectiveMax());
-                String problem = planMismatch(expected, parsed, required);
-                if (problem != null) {
-                    parsed = askToFollowPlan(current, parsed, turnPrompt, problem, expected, required);
-                }
-            }
+            boolean planExempt = isClosingQuestion(parsed.spokenText()) || moreQuestionsWelcome || closingAsked
+                    || resumeQuestion || introductionReask != null;
+            parsed = enforcePlan(current, template, parsed, turnPrompt, scheduleId, planExempt);
 
             // Was the answer just given not in English? Either the speech check found it (the answer was saved
             // marked), or the interviewer saw it in the text and the text is not plainly English. Decided once
@@ -1135,6 +1119,15 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             if (!finished && !parsed.closing() && introductionReask == null && !inviteQuestion
                     && !moreQuestionsWelcome && !closingAsked) {
                 parsed = withoutRepeat(current, parsed, turnPrompt);
+            }
+
+            // Checked again at the end: the coverage, completion and repeat steps above can each have had the question
+            // written anew, and a question regenerated for another reason (an outstanding topic, a repeat) came back
+            // on a different skill, which is how an interview went Java, HTML, Java.
+            if (!finished && !parsed.closing()) {
+                parsed = enforcePlan(current, template, parsed, turnPrompt, scheduleId,
+                        isClosingQuestion(parsed.spokenText()) || moreQuestionsWelcome || closingAsked || resumeQuestion
+                                || introductionReask != null || inviteQuestion);
             }
 
             // The interview is about to end, and the candidate's last words from the interviewer must be a goodbye. A
@@ -1284,6 +1277,49 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             break;
         }
         }
+    }
+
+    /**
+     * Holds an assessment question to the plan (L2 and L3): the skill in progress until it is complete, then the next
+     * one, one block at a time. A follow-up that names a different skill from the one just asked is a new question
+     * under another label, so it is held to the plan as well. Returns the reply unchanged when it is on the plan, or
+     * a regenerated one; throws when no attempt follows the plan.
+     */
+    private ParsedInterviewReply enforcePlan(CandidateInterviewSchedule current, EffectiveInterviewTemplate template,
+            ParsedInterviewReply parsed, String turnPrompt, Long scheduleId, boolean exempt) {
+        if (exempt || levelProgression == null || parsed.closing()
+                || (current.getEffectiveRound() != com.rightpath.enums.InterviewRound.L2_TECHNICAL
+                        && current.getEffectiveRound() != com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL)
+                || current.getTotalQuestionsAsked() <= 1 || contextService.inResumePhase(current)) {
+            return parsed;
+        }
+        java.util.List<String> required = contextService.requiredSkills(current);
+        java.util.List<VoiceConversationEntry> history = historyWithScore(scheduleId, parsed.answerScore());
+        boolean newQuestion = parsed.turnKind() == null || parsed.turnKind() == TurnKind.NEW_QUESTION;
+        if (!newQuestion) {
+            // A follow-up stays on the skill just asked. One tagged with another skill is not a follow-up.
+            String tagged = com.rightpath.service.InterviewLevelProgression.canonical(parsed.skill(), required);
+            String last = null;
+            for (VoiceConversationEntry entry : history) {
+                if (entry.getRole() == ConversationRole.INTERVIEWER && entry.getSkill() != null) {
+                    String named = com.rightpath.service.InterviewLevelProgression.canonical(entry.getSkill(), required);
+                    if (named != null) last = named;
+                }
+            }
+            if (tagged == null || last == null || tagged.equals(last)) {
+                return parsed;
+            }
+            log.info("Interview {}: a follow-up on {} after {}; treated as a new question", scheduleId, tagged, last);
+            parsed = new ParsedInterviewReply(parsed.spokenText(), parsed.answerScore(), TurnKind.NEW_QUESTION,
+                    parsed.topic(), false, parsed.level(), parsed.codeMismatch(), parsed.skill(), parsed.notEnglish(),
+                    parsed.competency());
+        }
+        com.rightpath.service.InterviewLevelProgression.Expected expected =
+                current.getEffectiveRound() == com.rightpath.enums.InterviewRound.L3_ADVANCED_TECHNICAL
+                        ? levelProgression.expectedNextAdvanced(history, required, template.effectiveMax())
+                        : levelProgression.expectedNext(history, required, template.effectiveMax());
+        String problem = planMismatch(expected, parsed, required);
+        return problem == null ? parsed : askToFollowPlan(current, parsed, turnPrompt, problem, expected, required);
     }
 
     /** Times a turn is generated before the candidate is told it failed. */
@@ -2026,6 +2062,11 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             problems.add("it is on " + (reply.skill() == null ? "no named skill" : reply.skill())
                     + ", but the skill in progress is " + expected.skill());
         }
+        // The tag can be honest while the question is about another skill: a question that names one of the job's other
+        // skills and never the skill in progress is on that other skill, whatever it is tagged.
+        if (problems.isEmpty() && mentionsOtherSkillOnly(reply.spokenText(), expected.skill(), required)) {
+            problems.add("it is about another skill, but the skill in progress is " + expected.skill());
+        }
         if (!expected.level().equals(reply.level())) {
             problems.add("it is at " + (reply.level() == null ? "no level" : reply.level())
                     + ", but " + expected.skill() + " is to be asked at " + expected.level());
@@ -2034,6 +2075,30 @@ public class VoiceInterviewServiceImpl implements VoiceInterviewService {
             problems.add(expected.skill() + " owes its coding task at " + expected.level() + ", and this is not one");
         }
         return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
+    /** Whether the text names a required skill other than the one in progress, and never the one in progress. */
+    static boolean mentionsOtherSkillOnly(String text, String inProgress, java.util.List<String> required) {
+        if (text == null || text.isBlank() || inProgress == null || required == null) {
+            return false;
+        }
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        if (names(lower, inProgress)) {
+            return false;
+        }
+        for (String skill : required) {
+            if (skill != null && !skill.isBlank() && !skill.equalsIgnoreCase(inProgress) && names(lower, skill)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean names(String lowerText, String skill) {
+        return java.util.regex.Pattern
+                .compile("(?<![a-z0-9])" + java.util.regex.Pattern.quote(skill.trim().toLowerCase(java.util.Locale.ROOT))
+                        + "(?![a-z0-9])")
+                .matcher(lowerText).find();
     }
 
     /** "Let's shift our focus to …", "moving on to …", "now let's talk about …": the words that start a new skill. */
