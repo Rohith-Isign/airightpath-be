@@ -27,6 +27,7 @@ import com.rightpath.dto.learning.LearningDtos.SupportRequestUpdate;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.CandidateAccessAdminService;
+import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.LearningTrackingService;
 
 import jakarta.validation.Valid;
@@ -47,8 +48,8 @@ public class LearningAdminController {
     private final CareerService career;
     private final LearningTrackingService tracking;
 
-    public LearningAdminController(CandidateAccessAdminService access, CareerService career,
-            LearningTrackingService tracking) {
+    public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
+            CareerService career, LearningTrackingService tracking) {
         this.access = access;
         this.entitlements = entitlements;
         this.career = career;
@@ -83,6 +84,8 @@ public class LearningAdminController {
     @PostMapping("/access/bulk")
     public BulkAccessResponse bulkUpdateAccess(@Valid @RequestBody BulkAccessRequest request, Authentication auth) {
         return entitlements.bulkUpdateForJob(request, auth.getName());
+    }
+
     /** Candidate learning progress, per-skill mastery & MCQ scores, and daily learning/assessment log. */
     @GetMapping("/progress")
     public List<AdminCandidateLearningSummary> candidateProgress(@RequestParam String email,

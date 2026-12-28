@@ -121,22 +121,12 @@ public class LearningEntitlementService {
 
     // ── Result visibility ─────────────────────────────────────────────────
 
-    /**
-     * The levels the candidate may see for one job.
-     * Once per-job overrides exist for a candidate (e.g. released from Admin → Release Results & Plans),
-     * only jobs with explicit overrides are visible; other jobs default to {@code resultsVisibleByDefault}
-     * (false) so global flags never leak unreleased jobs.
-     */
+    /** The levels the candidate may see for one job: the job override, else their setting, else the default. */
     @Transactional(readOnly = true)
     public Set<ResultLevel> visibleLevels(String email, String jobPrefix) {
-        LearningEntitlement e = repository.findByCandidateEmailIgnoreCase(email).orElse(null);
-        List<ResultVisibilityOverride> allOverrides = overrideRepository.findByCandidateEmailIgnoreCase(email);
+        ResultVisibility base = baseVisibility(repository.findByCandidateEmailIgnoreCase(email).orElse(null));
         ResultVisibilityOverride override = jobPrefix == null ? null
-                : allOverrides.stream().filter(o -> jobPrefix.equals(o.getJobPrefix())).findFirst().orElse(null);
-        ResultVisibility base = allOverrides.isEmpty()
-                ? baseVisibility(e)
-                : new ResultVisibility(resultsVisibleByDefault, resultsVisibleByDefault, resultsVisibleByDefault,
-                        resultsVisibleByDefault);
+                : overrideRepository.findByCandidateEmailIgnoreCaseAndJobPrefix(email, jobPrefix).orElse(null);
         return resolve(base, override == null ? null
                 : new JobResultVisibility(jobPrefix, null, override.getShowL1(), override.getShowL2(),
                         override.getShowL3(), override.getShowL4()));
@@ -252,16 +242,10 @@ public class LearningEntitlementService {
         List<CandidateJobAccessRow> out = new ArrayList<>(emails.size());
         for (String email : emails) {
             LearningEntitlement e = repository.findByCandidateEmailIgnoreCase(email).orElse(null);
-            List<ResultVisibilityOverride> allOverrides = overrideRepository.findByCandidateEmailIgnoreCase(email);
-            ResultVisibilityOverride ov = allOverrides.stream()
-                    .filter(o -> prefix.equals(o.getJobPrefix()))
-                    .findFirst()
+            ResultVisibilityOverride ov = overrideRepository
+                    .findByCandidateEmailIgnoreCaseAndJobPrefix(email, prefix)
                     .orElse(null);
-            ResultVisibility base = allOverrides.isEmpty()
-                    ? baseVisibility(e)
-                    : new ResultVisibility(resultsVisibleByDefault, resultsVisibleByDefault, resultsVisibleByDefault,
-                            resultsVisibleByDefault);
-            Set<ResultLevel> effective = resolve(base, ov == null ? null
+            Set<ResultLevel> effective = resolve(baseVisibility(e), ov == null ? null
                     : new JobResultVisibility(prefix, null, ov.getShowL1(), ov.getShowL2(), ov.getShowL3(),
                             ov.getShowL4()));
             boolean learn = e != null && planOn(e, LearningTier.LEARN);
