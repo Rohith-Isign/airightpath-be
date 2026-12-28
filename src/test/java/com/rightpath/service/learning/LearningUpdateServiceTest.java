@@ -64,7 +64,7 @@ class LearningUpdateServiceTest {
 
     @Test
     void ineligibleCandidateIsBlocked() {
-        doThrow(new LearningAccessException("LEARN required"))
+        doThrow(new LearningAccessException(LearningTier.LEARN))
                 .when(entitlements).require("bob@example.com", LearningTier.LEARN);
 
         LearningUpdateRequest req = new LearningUpdateRequest(

@@ -171,6 +171,16 @@ public final class LearningDtos {
             boolean planOutdated) {
     }
 
+    /** Every active job created by an admin, with safe status flags for the candidate Job ID dropdown. */
+    public record LearningJobCatalogItem(
+            String jobPrefix,
+            String jobTitle,
+            List<String> keySkills,
+            boolean attempted,
+            boolean resultsReleased,
+            boolean hasPlan) {
+    }
+
     // ── Plan, topics, lessons ─────────────────────────────────────────────
 
     public record TopicView(

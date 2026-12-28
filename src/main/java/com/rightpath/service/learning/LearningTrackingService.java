@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -17,30 +18,49 @@ import com.rightpath.dto.learning.LearningDtos.AdminDailyActivity;
 import com.rightpath.dto.learning.LearningDtos.AdminSkillProgress;
 import com.rightpath.dto.learning.LearningDtos.AdminTestAttempt;
 import com.rightpath.dto.learning.LearningDtos.AdminTopicProgress;
+import com.rightpath.entity.learning.CommunicationAttempt;
 import com.rightpath.entity.learning.LearningPlan;
 import com.rightpath.entity.learning.LearningPracticeQuestion;
 import com.rightpath.entity.learning.LearningTopic;
 import com.rightpath.entity.learning.LearningTopicTest;
 import com.rightpath.entity.learning.PracticeActivity;
+import com.rightpath.entity.learning.PracticeItem;
+import com.rightpath.entity.learning.ReassessmentAttempt;
+import com.rightpath.repository.learning.CommunicationAttemptRepository;
 import com.rightpath.repository.learning.LearningPlanRepository;
 import com.rightpath.repository.learning.LearningPracticeQuestionRepository;
 import com.rightpath.repository.learning.LearningTopicRepository;
 import com.rightpath.repository.learning.LearningTopicTestRepository;
 import com.rightpath.repository.learning.PracticeActivityRepository;
+import com.rightpath.repository.learning.PracticeItemRepository;
+import com.rightpath.repository.learning.ReassessmentAttemptRepository;
+import com.rightpath.service.learning.practice.PracticeCatalog;
 
 /**
- * Staff-facing read service that shows how much a candidate has learned on
- * their roadmap, per-skill mastery & MCQ scores, and daily learning/assessment
- * activity.
+ * Shared read service (for both the candidate's full-screen tracker and Admin
+ * User Details) that aggregates ALL learning progress and EVERY exam/assessment
+ * taken inside the Learning module:
+ * <ul>
+ *   <li>Roadmap topic MCQ tests, re-tests, and final exams ({@code LearningTopicTest})</li>
+ *   <li>Syllabus chapter MCQ &amp; coding exams ({@code PracticeItem})</li>
+ *   <li>Career reassessment exams ({@code ReassessmentAttempt})</li>
+ *   <li>Communication assessments/exams ({@code CommunicationAttempt})</li>
+ *   <li>Inline topic practice MCQs ({@code LearningPracticeQuestion})</li>
+ * </ul>
  */
 @Service
 public class LearningTrackingService {
+
+    private static final int PASS_MARK = 70;
 
     private final LearningPlanRepository planRepository;
     private final LearningTopicRepository topicRepository;
     private final LearningTopicTestRepository testRepository;
     private final LearningPracticeQuestionRepository practiceRepository;
     private final PracticeActivityRepository activityRepository;
+    private final PracticeItemRepository practiceItemRepository;
+    private final ReassessmentAttemptRepository reassessmentRepository;
+    private final CommunicationAttemptRepository communicationRepository;
     private final SkillGapAnalyzer analyzer;
 
     public LearningTrackingService(LearningPlanRepository planRepository,
@@ -48,18 +68,24 @@ public class LearningTrackingService {
             LearningTopicTestRepository testRepository,
             LearningPracticeQuestionRepository practiceRepository,
             PracticeActivityRepository activityRepository,
+            PracticeItemRepository practiceItemRepository,
+            ReassessmentAttemptRepository reassessmentRepository,
+            CommunicationAttemptRepository communicationRepository,
             SkillGapAnalyzer analyzer) {
         this.planRepository = planRepository;
         this.topicRepository = topicRepository;
         this.testRepository = testRepository;
         this.practiceRepository = practiceRepository;
         this.activityRepository = activityRepository;
+        this.practiceItemRepository = practiceItemRepository;
+        this.reassessmentRepository = reassessmentRepository;
+        this.communicationRepository = communicationRepository;
         this.analyzer = analyzer;
     }
 
     /**
-     * Returns learning progress and daily assessment logs for every saved
-     * roadmap belonging to a candidate (optionally filtered to one jobPrefix).
+     * Returns learning progress, ALL exam attempts across Learning, and daily
+     * activity logs for a candidate (optionally filtered to one jobPrefix).
      */
     @Transactional(readOnly = true)
     public List<AdminCandidateLearningSummary> candidateProgress(String email, String jobPrefix) {
@@ -78,23 +104,69 @@ public class LearningTrackingService {
         }
         int streak = computeStreak(practiceByDay);
 
+        // Inline topic practice MCQs
         List<LearningPracticeQuestion> allPractice = practiceRepository.findByCandidateEmailIgnoreCase(email);
-        int practiceAnswered = (int) allPractice.stream().filter(q -> q.getSelectedIndex() != null).count();
-        int practiceCorrect = (int) allPractice.stream().filter(q -> Boolean.TRUE.equals(q.getCorrect())).count();
+        int inlineAnswered = (int) allPractice.stream().filter(q -> q.getSelectedIndex() != null).count();
+        int inlineCorrect = (int) allPractice.stream().filter(q -> Boolean.TRUE.equals(q.getCorrect())).count();
+
+        // Syllabus chapter MCQ & Coding exams
+        List<PracticeItem> practiceItems = practiceItemRepository.findByCandidateEmailIgnoreCase(email);
+        int hubAnswered = (int) practiceItems.stream()
+                .filter(i -> !PracticeItem.NOT_STARTED.equals(i.getStatus())).count();
+        int hubCorrect = (int) practiceItems.stream()
+                .filter(PracticeItem::isSolved).count();
+        List<AdminTestAttempt> practiceChapterExams = buildPracticeChapterExams(practiceItems);
+
+        int totalPracticeAnswered = inlineAnswered + hubAnswered;
+        int totalPracticeCorrect = inlineCorrect + hubCorrect;
+
+        // Communication assessments & exams
+        List<CommunicationAttempt> commAttempts = communicationRepository
+                .findByCandidateEmailIgnoreCaseOrderByCreatedAtDesc(email).stream()
+                .filter(c -> CommunicationAttempt.SUBMITTED.equals(c.getStatus()) && c.getScore() != null)
+                .toList();
+        List<AdminTestAttempt> commExams = commAttempts.stream()
+                .map(c -> new AdminTestAttempt(
+                        "comm-" + c.getAttemptKey(),
+                        "COMMUNICATION",
+                        c.getTitle(),
+                        formatSkill(c.getSkill()),
+                        c.getScore(),
+                        null,
+                        100,
+                        c.getScore() >= PASS_MARK,
+                        c.getSubmittedAt() != null ? c.getSubmittedAt() : c.getCreatedAt()))
+                .toList();
 
         if (plans.isEmpty()) {
-            // Candidate has not built a roadmap yet — still surface practice activity if any exists.
-            List<AdminDailyActivity> emptyPlanDaily = buildDailyActivity(List.of(), List.of(), practiceByDay);
-            if (emptyPlanDaily.isEmpty() && practiceAnswered == 0) {
+            List<AdminTestAttempt> allNonPlan = new ArrayList<>();
+            allNonPlan.addAll(practiceChapterExams);
+            allNonPlan.addAll(commExams);
+            if (jobPrefix != null && !jobPrefix.isBlank()) {
+                allNonPlan.addAll(buildReassessments(email, jobPrefix));
+            }
+            allNonPlan.sort(bySubmittedDesc());
+
+            List<AdminDailyActivity> emptyPlanDaily = buildDailyActivity(List.of(), allNonPlan, practiceByDay);
+            if (emptyPlanDaily.isEmpty() && totalPracticeAnswered == 0 && allNonPlan.isEmpty()) {
                 return List.of();
             }
+            int taken = allNonPlan.size();
+            int passed = (int) allNonPlan.stream().filter(t -> Boolean.TRUE.equals(t.passed())).count();
+            Integer avg = allNonPlan.isEmpty() ? null
+                    : (int) Math.round(allNonPlan.stream()
+                            .filter(t -> t.score() != null)
+                            .mapToInt(AdminTestAttempt::score)
+                            .average().orElse(0));
+
             return List.of(new AdminCandidateLearningSummary(
                     email, jobPrefix == null ? "" : jobPrefix,
                     jobPrefix == null || jobPrefix.isBlank() ? "No roadmap yet" : analyzer.jobTitle(jobPrefix),
-                    false, null, 0, 0, 0, 0, 0, 0, null,
-                    practiceAnswered, practiceCorrect, streak,
+                    false, null, 0, 0, 0, 0, taken, passed, avg,
+                    totalPracticeAnswered, totalPracticeCorrect, streak,
                     jobPrefix == null || jobPrefix.isBlank() ? List.of() : analyzer.jobKeySkills(jobPrefix),
-                    List.of(), List.of(), emptyPlanDaily, List.of()));
+                    List.of(), List.of(), emptyPlanDaily,
+                    allNonPlan.stream().limit(50).toList()));
         }
 
         List<AdminCandidateLearningSummary> out = new ArrayList<>();
@@ -157,25 +229,29 @@ public class LearningTrackingService {
             int active = (int) topics.stream().filter(t -> LearningTopic.IN_PROGRESS.equals(t.getStatus())).count();
             int pct = total == 0 ? 0 : Math.round(done * 100f / total);
 
-            int testsTaken = submitted.size();
-            int testsPassed = (int) submitted.stream().filter(t -> Boolean.TRUE.equals(t.getPassed())).count();
-            Integer avgTestScore = submitted.isEmpty() ? null
-                    : (int) Math.round(submitted.stream().mapToInt(LearningTopicTest::getScore).average().orElse(0));
+            // Merge ALL exams taken in Learning into one unified chronological history:
+            List<AdminTestAttempt> allExams = new ArrayList<>();
+            for (LearningTopicTest t : submitted) {
+                LearningTopic topic = t.getTopicKey() == null ? null : topicByKey.get(t.getTopicKey());
+                String tTitle = topic != null ? topic.getTitle()
+                        : LearningTopicTest.KIND_FINAL.equals(t.getKind()) ? "Final Roadmap Assessment" : "Topic Test";
+                String tSkill = topic != null ? topic.getSkillName() : "All Skills";
+                allExams.add(new AdminTestAttempt(t.getTestKey(), t.getKind(), tTitle, tSkill,
+                        t.getScore(), t.getCorrectCount(), t.getTotalQuestions(),
+                        t.getPassed(), t.getSubmittedAt()));
+            }
+            allExams.addAll(practiceChapterExams);
+            allExams.addAll(buildReassessments(email, plan.getJobPrefix()));
+            allExams.addAll(commExams);
+            allExams.sort(bySubmittedDesc());
 
-            List<AdminTestAttempt> recentTests = submitted.stream()
-                    .sorted(Comparator.comparing(
-                            (LearningTopicTest t) -> t.getSubmittedAt() != null ? t.getSubmittedAt() : LocalDateTime.MIN)
-                            .reversed())
-                    .limit(30)
-                    .map(t -> {
-                        LearningTopic topic = t.getTopicKey() == null ? null : topicByKey.get(t.getTopicKey());
-                        String tTitle = topic != null ? topic.getTitle()
-                                : LearningTopicTest.KIND_FINAL.equals(t.getKind()) ? "Final Roadmap Assessment" : "Topic Test";
-                        String tSkill = topic != null ? topic.getSkillName() : "All Skills";
-                        return new AdminTestAttempt(t.getTestKey(), t.getKind(), tTitle, tSkill,
-                                t.getScore(), t.getCorrectCount(), t.getTotalQuestions(),
-                                t.getPassed(), t.getSubmittedAt());
-                    }).toList();
+            int testsTaken = allExams.size();
+            int testsPassed = (int) allExams.stream().filter(t -> Boolean.TRUE.equals(t.passed())).count();
+            Integer avgTestScore = allExams.isEmpty() ? null
+                    : (int) Math.round(allExams.stream()
+                            .filter(t -> t.score() != null)
+                            .mapToInt(AdminTestAttempt::score)
+                            .average().orElse(0));
 
             List<AdminTopicProgress> topicProgress = topics.stream()
                     .map(t -> {
@@ -205,7 +281,7 @@ public class LearningTrackingService {
                                 t.getCompletedAt());
                     }).toList();
 
-            List<AdminDailyActivity> daily = buildDailyActivity(topics, submitted, practiceByDay);
+            List<AdminDailyActivity> daily = buildDailyActivity(topics, allExams, practiceByDay);
 
             out.add(new AdminCandidateLearningSummary(
                     email, plan.getJobPrefix(),
@@ -213,15 +289,100 @@ public class LearningTrackingService {
                     true, plan.getGeneratedAt(),
                     total, done, active, pct,
                     testsTaken, testsPassed, avgTestScore,
-                    practiceAnswered, practiceCorrect, streak,
+                    totalPracticeAnswered, totalPracticeCorrect, streak,
                     analyzer.jobKeySkills(plan.getJobPrefix()),
-                    skillProgress, topicProgress, daily, recentTests));
+                    skillProgress, topicProgress, daily,
+                    allExams.stream().limit(50).toList()));
         }
         return out;
     }
 
+    /** Groups attempted syllabus MCQ and Coding questions per chapter into clear exam rows. */
+    private List<AdminTestAttempt> buildPracticeChapterExams(List<PracticeItem> items) {
+        Map<String, List<PracticeItem>> grouped = new LinkedHashMap<>();
+        for (PracticeItem item : items) {
+            if (PracticeItem.NOT_STARTED.equals(item.getStatus())) {
+                continue;
+            }
+            String key = item.getSubjectKey() + "|" + item.getTopicKey() + "|" + item.getKind();
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(item);
+        }
+
+        List<AdminTestAttempt> out = new ArrayList<>();
+        for (Map.Entry<String, List<PracticeItem>> entry : grouped.entrySet()) {
+            List<PracticeItem> group = entry.getValue();
+            PracticeItem first = group.get(0);
+            int total = group.size();
+            int solved = (int) group.stream().filter(PracticeItem::isSolved).count();
+            int score = total == 0 ? 0 : Math.round(solved * 100f / total);
+
+            LocalDateTime latest = group.stream()
+                    .map(i -> i.getSolvedAt() != null ? i.getSolvedAt() : i.getCreatedAt())
+                    .filter(d -> d != null)
+                    .max(LocalDateTime::compareTo)
+                    .orElse(null);
+
+            var subject = PracticeCatalog.subject(first.getSubjectKey());
+            String skillName = subject.map(PracticeCatalog.Subject::title).orElse(formatSkill(first.getSubjectKey()));
+            String topicTitle = subject
+                    .flatMap(s -> s.topic(first.getTopicKey()))
+                    .map(PracticeCatalog.Topic::title)
+                    .orElse(formatSkill(first.getTopicKey()));
+            String kind = PracticeItem.CODING.equalsIgnoreCase(first.getKind()) ? "PRACTICE_CODING" : "PRACTICE_MCQ";
+            String suffix = PracticeItem.CODING.equalsIgnoreCase(first.getKind()) ? " — Coding Exam" : " — MCQ Exam";
+
+            out.add(new AdminTestAttempt(
+                    "hub-" + entry.getKey(),
+                    kind,
+                    topicTitle + suffix,
+                    skillName,
+                    score,
+                    solved,
+                    total,
+                    score >= PASS_MARK,
+                    latest));
+        }
+        return out;
+    }
+
+    private List<AdminTestAttempt> buildReassessments(String email, String jobPrefix) {
+        if (jobPrefix == null || jobPrefix.isBlank()) {
+            return List.of();
+        }
+        return reassessmentRepository
+                .findByCandidateEmailIgnoreCaseAndJobPrefixAndStatusOrderBySubmittedAtDesc(
+                        email, jobPrefix, ReassessmentAttempt.SUBMITTED)
+                .stream()
+                .filter(r -> r.getScore() != null)
+                .map(r -> new AdminTestAttempt(
+                        "reassess-" + r.getAttemptKey(),
+                        "REASSESSMENT",
+                        "Career Reassessment (" + jobPrefix + ")",
+                        "All Skills",
+                        r.getScore(),
+                        null,
+                        100,
+                        r.getScore() >= PASS_MARK,
+                        r.getSubmittedAt() != null ? r.getSubmittedAt() : r.getCreatedAt()))
+                .toList();
+    }
+
+    private Comparator<AdminTestAttempt> bySubmittedDesc() {
+        return Comparator.comparing(
+                (AdminTestAttempt t) -> t.submittedAt() != null ? t.submittedAt() : LocalDateTime.MIN)
+                .reversed();
+    }
+
+    private String formatSkill(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "General";
+        }
+        String clean = raw.replace('-', ' ').replace('_', ' ').trim();
+        return clean.isEmpty() ? "General" : clean.substring(0, 1).toUpperCase(Locale.ROOT) + clean.substring(1).toLowerCase(Locale.ROOT);
+    }
+
     private List<AdminDailyActivity> buildDailyActivity(List<LearningTopic> topics,
-            List<LearningTopicTest> submittedTests, Map<LocalDate, PracticeActivity> practiceByDay) {
+            List<AdminTestAttempt> allExams, Map<LocalDate, PracticeActivity> practiceByDay) {
         Map<LocalDate, DayAcc> map = new TreeMap<>(Comparator.reverseOrder());
 
         for (LearningTopic t : topics) {
@@ -232,14 +393,14 @@ public class LearningTrackingService {
                 map.computeIfAbsent(t.getCompletedAt().toLocalDate(), d -> new DayAcc()).topicsCompleted++;
             }
         }
-        for (LearningTopicTest test : submittedTests) {
-            if (test.getSubmittedAt() != null && test.getScore() != null) {
-                DayAcc acc = map.computeIfAbsent(test.getSubmittedAt().toLocalDate(), d -> new DayAcc());
+        for (AdminTestAttempt test : allExams) {
+            if (test.submittedAt() != null && test.score() != null) {
+                DayAcc acc = map.computeIfAbsent(test.submittedAt().toLocalDate(), d -> new DayAcc());
                 acc.testsTaken++;
-                if (Boolean.TRUE.equals(test.getPassed())) {
+                if (Boolean.TRUE.equals(test.passed())) {
                     acc.testsPassed++;
                 }
-                acc.scoreSum += test.getScore();
+                acc.scoreSum += test.score();
             }
         }
         for (Map.Entry<LocalDate, PracticeActivity> e : practiceByDay.entrySet()) {

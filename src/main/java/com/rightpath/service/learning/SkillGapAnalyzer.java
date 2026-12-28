@@ -20,6 +20,7 @@ import com.rightpath.dto.learning.LearningDtos.EvidenceSource;
 import com.rightpath.dto.learning.LearningDtos.SkillRoundScore;
 import com.rightpath.dto.learning.LearningDtos.JobOption;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
+import com.rightpath.dto.learning.LearningDtos.LearningJobCatalogItem;
 import com.rightpath.dto.learning.LearningDtos.SkillGap;
 import com.rightpath.dto.learning.LearningDtos.SkillGapReport;
 import com.rightpath.dto.learning.LearningDtos.SkillStrength;
@@ -121,6 +122,60 @@ public class SkillGapAnalyzer {
         });
         jobs.sort(Comparator.comparing(LearningJob::evidenceAsOf).reversed());
         return jobs;
+    }
+
+    /**
+     * Lists every active job created by an administrator so the candidate can
+     * pick any Job ID in the roadmap dropdown. Never exposes interview scores,
+     * transcript text, or unreleased evaluation details — only the job title,
+     * admin-entered {@code keySkills}, and boolean status flags.
+     */
+    @Transactional(readOnly = true)
+    public List<LearningJobCatalogItem> allAdminJobs(String email) {
+        Set<String> attempted = new LinkedHashSet<>();
+        Map<String, Set<ResultLevel>> visible = new HashMap<>();
+        Set<String> released = new LinkedHashSet<>();
+
+        for (CandidateInterviewSchedule s : evaluatedInterviews(email)) {
+            if (s.getJobPrefix() == null || s.getJobPrefix().isBlank()) {
+                continue;
+            }
+            attempted.add(s.getJobPrefix());
+            if (visible.computeIfAbsent(s.getJobPrefix(), p -> entitlements.visibleLevels(email, p))
+                    .contains(ResultLevel.of(s.getRound()))) {
+                released.add(s.getJobPrefix());
+            }
+        }
+        for (Result r : resultRepository.findByCandidateEmail(email)) {
+            if (r.getJobPrefix() == null || r.getJobPrefix().isBlank() || r.getPercentage() == null) {
+                continue;
+            }
+            attempted.add(r.getJobPrefix());
+            if (visible.computeIfAbsent(r.getJobPrefix(), p -> entitlements.visibleLevels(email, p))
+                    .contains(ResultLevel.L1)) {
+                released.add(r.getJobPrefix());
+            }
+        }
+
+        Set<String> withPlan = new LinkedHashSet<>();
+        planRepository.findByCandidateEmailIgnoreCaseOrderByGeneratedAtDesc(email)
+                .forEach(p -> withPlan.add(p.getJobPrefix()));
+
+        return jobPostRepository.findAll().stream()
+                .filter(jp -> jp.getDeletedAt() == null && jp.getJobPrefix() != null && !jp.getJobPrefix().isBlank())
+                .sorted(Comparator
+                        .comparing((JobPost jp) -> !released.contains(jp.getJobPrefix()))
+                        .thenComparing(jp -> !attempted.contains(jp.getJobPrefix()))
+                        .thenComparing(jp -> !withPlan.contains(jp.getJobPrefix()))
+                        .thenComparing(jp -> jp.getId() == null ? 0L : jp.getId(), Comparator.reverseOrder()))
+                .map(jp -> new LearningJobCatalogItem(
+                        jp.getJobPrefix(),
+                        jp.getJobTitle() != null && !jp.getJobTitle().isBlank() ? jp.getJobTitle() : jp.getJobPrefix(),
+                        parseKeySkills(jp.getKeySkills()),
+                        attempted.contains(jp.getJobPrefix()),
+                        released.contains(jp.getJobPrefix()),
+                        withPlan.contains(jp.getJobPrefix())))
+                .toList();
     }
 
     /**
@@ -238,6 +293,10 @@ public class SkillGapAnalyzer {
             return List.of();
         }
         String raw = jobPostRepository.findByJobPrefix(jobPrefix).map(JobPost::getKeySkills).orElse(null);
+        return parseKeySkills(raw);
+    }
+
+    private List<String> parseKeySkills(String raw) {
         if (raw == null || raw.isBlank()) {
             return List.of();
         }

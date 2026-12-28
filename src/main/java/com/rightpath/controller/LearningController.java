@@ -35,6 +35,7 @@ import com.rightpath.dto.learning.LearningDtos.GrowStartRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsResponse;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
+import com.rightpath.dto.learning.LearningDtos.LearningJobCatalogItem;
 import com.rightpath.dto.learning.LearningDtos.LessonView;
 import com.rightpath.dto.learning.LearningDtos.NoteRequest;
 import com.rightpath.dto.learning.LearningDtos.NoteView;
@@ -150,6 +151,12 @@ public class LearningController {
     @GetMapping("/jobs")
     public List<LearningJob> jobs(Authentication auth) {
         return analyzer.jobs(auth.getName());
+    }
+
+    /** All active admin-created Job IDs (safe metadata + status flags) for the roadmap Job ID dropdown. */
+    @GetMapping("/job-catalog")
+    public List<LearningJobCatalogItem> jobCatalog(Authentication auth) {
+        return analyzer.allAdminJobs(auth.getName());
     }
 
     @GetMapping("/skill-gaps")
