@@ -152,6 +152,11 @@ public final class PracticeDtos {
     public record McqAnswerRequest(@NotNull @Min(0) @Max(9) Integer selectedIndex) {
     }
 
+    /** One MCQ answered wrong, for the revision list. */
+    public record MistakeView(String itemId, String title, String subjectKey, String subjectTitle, String topicKey,
+            String topicTitle) {
+    }
+
     public record McqAnswerResult(boolean correct, int correctIndex, String explanation, ItemSummary item,
             List<BadgeView> newBadges) {
     }

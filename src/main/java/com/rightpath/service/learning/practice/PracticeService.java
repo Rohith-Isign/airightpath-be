@@ -38,6 +38,7 @@ import com.rightpath.dto.learning.PracticeDtos.HubView;
 import com.rightpath.dto.learning.PracticeDtos.ItemSummary;
 import com.rightpath.dto.learning.PracticeDtos.ItemView;
 import com.rightpath.dto.learning.PracticeDtos.McqAnswerResult;
+import com.rightpath.dto.learning.PracticeDtos.MistakeView;
 import com.rightpath.dto.learning.PracticeDtos.McqView;
 import com.rightpath.dto.learning.PracticeDtos.PracticeStats;
 import com.rightpath.dto.learning.PracticeDtos.SampleView;
@@ -307,7 +308,7 @@ public class PracticeService {
         for (Topic t : s.topics()) {
             List<PracticeItem> mine = all.stream()
                     .filter(i -> i.getSubjectKey().equals(s.key()) && i.getTopicKey().equals(t.key())).toList();
-            if (mine.isEmpty() || !mine.stream().allMatch(PracticeItem::isSolved)) {
+            if (!PracticeProgress.isMastered(mine)) {
                 return t;
             }
         }
@@ -544,7 +545,7 @@ public class PracticeService {
     }
 
     private static boolean mastered(List<PracticeItem> list) {
-        return !list.isEmpty() && list.stream().allMatch(PracticeItem::isSolved);
+        return PracticeProgress.isMastered(list);
     }
 
     /** Words that carry meaning for matching: lower-case, 3+ letters, plural "s" dropped, filler and the subject's own name removed. */
@@ -592,7 +593,7 @@ public class PracticeService {
         int solved = (int) sorted.stream().filter(PracticeItem::isSolved).count();
         int mcq = (int) sorted.stream().filter(i -> PracticeItem.MCQ.equals(i.getKind())).count();
         return new TopicRow(t.key(), t.title(), t.level().name(), t.focus(), mcq, sorted.size() - mcq, solved,
-                sorted.size() - solved, !sorted.isEmpty() && solved == sorted.size(), accuracy(sorted),
+                sorted.size() - solved, PracticeProgress.isMastered(sorted), accuracy(sorted),
                 isWeak(sorted, WEAK_TOPIC_MIN_ATTEMPTS), batches(sorted) < MAX_BATCHES_PER_TOPIC, sorted.stream().map(PracticeService::summary).toList());
     }
 
@@ -825,6 +826,27 @@ public class PracticeService {
     }
 
     // ── MCQ ───────────────────────────────────────────────────────────────
+
+    /**
+     * "Revise my mistakes": every MCQ the candidate answered wrong, newest chapter
+     * order kept, with where it comes from. Their questions only.
+     */
+    @Transactional(readOnly = true)
+    public List<MistakeView> mistakes(String email) {
+        entitlements.require(email, LearningTier.LEARN);
+        return items.findByCandidateEmailIgnoreCase(email).stream()
+                .filter(i -> PracticeItem.MCQ.equals(i.getKind()) && PracticeItem.ATTEMPTED.equals(i.getStatus()))
+                .sorted(Comparator.comparing(PracticeItem::getSubjectKey).thenComparing(PracticeItem::getTopicKey)
+                        .thenComparingInt(PracticeItem::getPosition))
+                .map(i -> {
+                    Subject s = PracticeCatalog.subject(i.getSubjectKey()).orElse(null);
+                    String topicTitle = s == null ? i.getTopicKey()
+                            : s.topic(i.getTopicKey()).map(Topic::title).orElse(i.getTopicKey());
+                    return new MistakeView(i.getItemKey(), i.getTitle(), i.getSubjectKey(),
+                            s == null ? i.getSubjectKey() : s.title(), i.getTopicKey(), topicTitle);
+                })
+                .toList();
+    }
 
     public McqAnswerResult answerMcq(String email, String itemId, int selectedIndex) {
         entitlements.require(email, LearningTier.LEARN);
