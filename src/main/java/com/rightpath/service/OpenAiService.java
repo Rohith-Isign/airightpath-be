@@ -12,6 +12,8 @@ public interface OpenAiService {
 
 	List<CodingQuestion> generateCodingQuestions(String jobPrefix);
 
+	List<CodingQuestion> generateExpertCodingQuestions(String jobPrefix);
+
 	String ask(String conversationHistory);
 	
 //	List<InterviewQuestion> generateAdditionalQuestions(String jobPrefix, List<InterviewQuestion> existingQuestions, int count);

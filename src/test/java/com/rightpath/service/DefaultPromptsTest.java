@@ -18,8 +18,8 @@ class DefaultPromptsTest {
     private final DefaultPrompts defaults = new DefaultPrompts();
 
     @Test
-    void allEightSlotsLoad() {
-        assertEquals(8, defaults.all().size());
+    void allNineSlotsLoad() {
+        assertEquals(9, defaults.all().size());
         for (DefaultPrompts.Entry entry : defaults.all()) {
             assertFalse(entry.prompt().isBlank(), entry.promptType() + "/" + entry.promptStage());
         }
@@ -40,6 +40,14 @@ class DefaultPromptsTest {
         String prompt = defaults.find(PromptType.CODING, null).orElseThrow();
 
         assertTrue(prompt.contains("id,title,question,description,Difficulty,sampleInput,sampleOutput,testCases"));
+    }
+
+    @Test
+    void theExpertCodingPromptSpecifiesSingleDsaQuestion() {
+        String prompt = defaults.find(PromptType.CODING_EXPERT, null).orElseThrow();
+
+        assertTrue(prompt.contains("id,title,question,description,Difficulty,sampleInput,sampleOutput,testCases"));
+        assertTrue(prompt.contains("EXACTLY 1"));
     }
 
     @Test

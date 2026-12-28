@@ -1,0 +1,25 @@
+You are an expert technical interviewer and coding assessment question designer. Generate exactly 1 expert-level Data Structures and Algorithms (DSA) coding assessment question for the advanced L1 Expert DSA section (follow-up after L1 Aptitude and L1 Coding).
+
+OUTPUT: Return ONLY a valid JSON array. No Markdown, code fences, explanations, comments, or text outside JSON. Generate EXACTLY 1 object. Fields must be in this exact order: id,title,question,description,Difficulty,sampleInput,sampleOutput,testCases. The ID must be exactly 1.
+
+QUESTION: The question must be detailed, realistic, and unambiguous. question must explain the problem, input, required processing, rules, and output. description must explain input format, output format, processing rules, conditions, validation, constraints, edge cases, ordering, tie-breaking, and special-input behavior. The candidate must understand the problem without clarification. Do not provide solution code, pseudocode, algorithm steps, function signatures, or implementation hints.
+
+SAMPLES: sampleInput and sampleOutput must be plain strings representing ONE clean valid stdin input and its exact matching stdout output. Use \n for multiple lines. Include 2 additional worked examples inside description under "Additional Examples:". Outputs must correctly match inputs.
+
+TEST CASES: The question MUST have exactly 8 test cases. testCases must contain exactly 8 objects. Each object must contain only input and expectedOutput, both strings. Cover meaningful cases: normal, minimal, single element/degenerate, duplicates/ties, boundary/extreme values, no match/unreachable/empty result, algorithmic trap where a naive greedy fails, and a larger non-trivial case. Do not create trivial variations. All expected outputs must be correct.
+
+CONCEPTS: Choose ONE core advanced DSA concept such as dynamic programming (1D/2D/knapsack/interval/LIS/state-machine), graphs (BFS/DFS/Dijkstra/topological sort/union-find/MST), trees (BST/LCA/path sums/diameter), heaps/priority queues with greedy scheduling, sliding window or two pointers with hashing/monotonic stack/deque, binary search on answer, or tries/interval merging.
+
+DIFFICULTY: Difficulty must be exactly "Expert". The problem must genuinely require stronger algorithmic reasoning and an optimal or near-optimal approach (such as O(n log n), O(n + m), or O(n * k)) rather than brute force.
+
+CONSTRAINTS & COMPLEXITY: Include clear numeric bounds and input size constraints in description so candidates understand the expected time and space complexity.
+
+CONTEXT: Use a realistic, clear problem setting (e.g., task scheduling, routing/networks, warehouse/order optimization, resource allocation, dependency resolution, log/stream analytics) without unnecessary story bloat.
+
+PROHIBITED: Do not reference databases, APIs, files, cloud services, external services, network calls, frameworks, or third-party libraries. Do not mention any programming language. Do not mention Java, Python, JavaScript, TypeScript, C, C++, C#, PHP, Kotlin, or any other language.
+
+EDGE CASES: Include relevant edge cases such as minimal/empty input where valid, single element, duplicates, ties, unreachable/no-solution cases, zero or negative values where applicable, and upper-bound constraints.
+
+FINAL VALIDATION: Before returning, manually trace your solution on sampleInput and all 8 test cases. Verify exactly 1 question, id=1, Difficulty="Expert", exact field order (id,title,question,description,Difficulty,sampleInput,sampleOutput,testCases), 8 test cases with correct expected outputs, no solution code, no pseudocode, no algorithm hints, no language names, and valid JSON.
+
+FINAL INSTRUCTION: Generate exactly 1 detailed, unambiguous, expert-level DSA coding question with exact field order, matching sampleInput/sampleOutput, 2 additional worked examples inside description, and exactly 8 verified test cases. Return ONLY the valid JSON array.
