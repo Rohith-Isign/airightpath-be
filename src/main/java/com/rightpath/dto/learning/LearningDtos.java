@@ -214,6 +214,16 @@ public final class LearningDtos {
             boolean planOutdated) {
     }
 
+    /** Every active job created by an admin, with safe status flags for the candidate Job ID dropdown. */
+    public record LearningJobCatalogItem(
+            String jobPrefix,
+            String jobTitle,
+            List<String> keySkills,
+            boolean attempted,
+            boolean resultsReleased,
+            boolean hasPlan) {
+    }
+
     // ── Plan, topics, lessons ─────────────────────────────────────────────
 
     public record TopicView(
@@ -583,6 +593,20 @@ public final class LearningDtos {
             LocalDateTime submittedAt) {
     }
 
+    public record AdminTopicProgress(
+            String topicId,
+            String skillName,
+            String stage,
+            String title,
+            String status,
+            Integer baselineScore,
+            Integer bestTestScore,
+            Integer latestRetestScore,
+            int attemptsCount,
+            LocalDateTime startedAt,
+            LocalDateTime completedAt) {
+    }
+
     public record AdminCandidateLearningSummary(
             String candidateEmail,
             String jobPrefix,
@@ -601,7 +625,43 @@ public final class LearningDtos {
             int currentStreakDays,
             List<String> requiredSkills,
             List<AdminSkillProgress> skills,
+            List<AdminTopicProgress> topics,
             List<AdminDailyActivity> dailyActivity,
             List<AdminTestAttempt> recentTests) {
+    }
+
+    // ── Daily and Weekly Learning Updates ──────────────────────────────────
+
+    public record LearningUpdateRequest(
+            @NotBlank @Size(max = 16) String cadence,
+            @Size(max = 64) String jobPrefix,
+            LocalDate periodDate,
+            @NotBlank @Size(max = 4000) String topicsCovered,
+            @Size(max = 4000) String challenges,
+            @NotBlank @Size(max = 4000) String nextSteps,
+            Double hoursSpent,
+            Integer confidenceLevel) {
+    }
+
+    public record LearningUpdateReviewRequest(
+            @NotBlank @Size(max = 2000) String reviewerNote) {
+    }
+
+    public record LearningUpdateView(
+            String id,
+            String candidateEmail,
+            String jobPrefix,
+            String cadence,
+            LocalDate periodDate,
+            String topicsCovered,
+            String challenges,
+            String nextSteps,
+            Double hoursSpent,
+            Integer confidenceLevel,
+            String reviewerNote,
+            String reviewedBy,
+            LocalDateTime reviewedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
     }
 }

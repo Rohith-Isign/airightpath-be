@@ -23,12 +23,15 @@ import com.rightpath.dto.learning.LearningDtos.CandidateAccessView;
 import com.rightpath.dto.learning.LearningDtos.CandidateJobAccessRow;
 import com.rightpath.dto.learning.LearningDtos.JobAccessLookupRequest;
 import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
+import com.rightpath.dto.learning.LearningDtos.LearningUpdateReviewRequest;
+import com.rightpath.dto.learning.LearningDtos.LearningUpdateView;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestUpdate;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.CandidateAccessAdminService;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.LearningTrackingService;
+import com.rightpath.service.learning.LearningUpdateService;
 
 import jakarta.validation.Valid;
 
@@ -47,6 +50,7 @@ public class LearningAdminController {
     private final LearningEntitlementService entitlements;
     private final CareerService career;
     private final LearningTrackingService tracking;
+    private final LearningUpdateService updates;
 
     public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
             CareerService career, LearningTrackingService tracking) {
@@ -54,6 +58,7 @@ public class LearningAdminController {
         this.entitlements = entitlements;
         this.career = career;
         this.tracking = tracking;
+        this.updates = updates;
     }
 
     /** The Manage Access drawer: L1-L4 result visibility, per-job overrides, and the Learn / Grow / Career plans. */
@@ -91,6 +96,19 @@ public class LearningAdminController {
     public List<AdminCandidateLearningSummary> candidateProgress(@RequestParam String email,
             @RequestParam(required = false) String jobPrefix) {
         return tracking.candidateProgress(email, jobPrefix);
+    }
+
+    /** Daily and weekly learning updates submitted by a candidate. */
+    @GetMapping("/updates")
+    public List<LearningUpdateView> candidateUpdates(@RequestParam String email,
+            @RequestParam(required = false) String jobPrefix) {
+        return updates.listForAdmin(email, jobPrefix);
+    }
+
+    @PatchMapping("/updates/{updateKey}/review")
+    public LearningUpdateView reviewUpdate(@PathVariable String updateKey,
+            @Valid @RequestBody LearningUpdateReviewRequest request, Authentication auth) {
+        return updates.review(updateKey, request, auth.getName());
     }
 
     @GetMapping("/support")
