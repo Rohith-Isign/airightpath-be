@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -47,6 +48,9 @@ import com.rightpath.dto.learning.LearningDtos.ReassessmentAttemptView;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerateRequest;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerated;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentSubmitRequest;
+import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
+import com.rightpath.dto.learning.LearningDtos.LearningUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.LearningUpdateView;
 import com.rightpath.dto.learning.LearningDtos.SkillGapReport;
 import com.rightpath.dto.learning.LearningDtos.SpeakProfessorRequest;
 import com.rightpath.dto.learning.LearningDtos.SpeakProfessorResponse;
@@ -68,6 +72,8 @@ import com.rightpath.service.learning.LearningDashboardService;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.LearningPlanService;
 import com.rightpath.service.learning.LearningTestService;
+import com.rightpath.service.learning.LearningTrackingService;
+import com.rightpath.service.learning.LearningUpdateService;
 import com.rightpath.service.learning.ProfessorService;
 import com.rightpath.service.learning.SkillGapAnalyzer;
 
@@ -102,13 +108,16 @@ public class LearningController {
     private final CareerService career;
     private final LearningDashboardService dashboard;
     private final LearningTestService tests;
+    private final LearningTrackingService tracking;
+    private final LearningUpdateService updates;
     private final OpenAiStreamingService openAiStreamingService;
     private final TextToSpeechService textToSpeechService;
     private final ObjectMapper mapper;
 
     public LearningController(LearningEntitlementService entitlements, SkillGapAnalyzer analyzer,
             LearningPlanService plans, LearnTutorService tutor, ProfessorService professor, CareerService career,
-            LearningDashboardService dashboard, LearningTestService tests,
+            LearningDashboardService dashboard, LearningTestService tests, LearningTrackingService tracking,
+            LearningUpdateService updates,
             OpenAiStreamingService openAiStreamingService, TextToSpeechService textToSpeechService,
             ObjectMapper mapper) {
         this.mapper = mapper;
@@ -120,6 +129,8 @@ public class LearningController {
         this.career = career;
         this.dashboard = dashboard;
         this.tests = tests;
+        this.tracking = tracking;
+        this.updates = updates;
         this.openAiStreamingService = openAiStreamingService;
         this.textToSpeechService = textToSpeechService;
     }
@@ -149,6 +160,41 @@ public class LearningController {
     @GetMapping("/plan")
     public PlanView plan(@RequestParam String jobPrefix, Authentication auth) {
         return plans.getPlan(auth.getName(), jobPrefix);
+    }
+
+    /** Candidate's own live per-skill progress, daily activity, streak, and test history for one job. */
+    @GetMapping("/progress")
+    public AdminCandidateLearningSummary progress(@RequestParam String jobPrefix, Authentication auth) {
+        if (entitlements.visibleLevels(auth.getName(), jobPrefix).isEmpty()) {
+            return null;
+        }
+        return tracking.candidateProgress(auth.getName(), jobPrefix).stream().findFirst().orElse(null);
+    }
+
+    // ── Daily & Weekly Learning Updates (LEARN tier) ──────────────────────
+
+    @GetMapping("/updates")
+    public List<LearningUpdateView> listUpdates(
+            @RequestParam(required = false) String jobPrefix,
+            @RequestParam(required = false) String cadence,
+            Authentication auth) {
+        return updates.listMine(auth.getName(), jobPrefix, cadence);
+    }
+
+    @PostMapping("/updates")
+    public LearningUpdateView createUpdate(@Valid @RequestBody LearningUpdateRequest request, Authentication auth) {
+        return updates.create(auth.getName(), request);
+    }
+
+    @PutMapping("/updates/{updateKey}")
+    public LearningUpdateView editUpdate(@PathVariable String updateKey,
+            @Valid @RequestBody LearningUpdateRequest request, Authentication auth) {
+        return updates.update(auth.getName(), updateKey, request);
+    }
+
+    @DeleteMapping("/updates/{updateKey}")
+    public void deleteUpdate(@PathVariable String updateKey, Authentication auth) {
+        updates.delete(auth.getName(), updateKey);
     }
 
     @PostMapping("/plan/generate")

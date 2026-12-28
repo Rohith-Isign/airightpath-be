@@ -16,6 +16,7 @@ import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
 import com.rightpath.dto.learning.LearningDtos.AdminDailyActivity;
 import com.rightpath.dto.learning.LearningDtos.AdminSkillProgress;
 import com.rightpath.dto.learning.LearningDtos.AdminTestAttempt;
+import com.rightpath.dto.learning.LearningDtos.AdminTopicProgress;
 import com.rightpath.entity.learning.LearningPlan;
 import com.rightpath.entity.learning.LearningPracticeQuestion;
 import com.rightpath.entity.learning.LearningTopic;
@@ -93,7 +94,7 @@ public class LearningTrackingService {
                     false, null, 0, 0, 0, 0, 0, 0, null,
                     practiceAnswered, practiceCorrect, streak,
                     jobPrefix == null || jobPrefix.isBlank() ? List.of() : analyzer.jobKeySkills(jobPrefix),
-                    List.of(), emptyPlanDaily, List.of()));
+                    List.of(), List.of(), emptyPlanDaily, List.of()));
         }
 
         List<AdminCandidateLearningSummary> out = new ArrayList<>();
@@ -176,6 +177,34 @@ public class LearningTrackingService {
                                 t.getPassed(), t.getSubmittedAt());
                     }).toList();
 
+            List<AdminTopicProgress> topicProgress = topics.stream()
+                    .map(t -> {
+                        List<LearningTopicTest> topicTests = submitted.stream()
+                                .filter(test -> t.getTopicKey().equals(test.getTopicKey()))
+                                .toList();
+                        Integer bestScore = topicTests.stream()
+                                .map(LearningTopicTest::getScore)
+                                .max(Integer::compareTo)
+                                .orElse(null);
+                        Integer retestScore = topicTests.stream()
+                                .filter(test -> LearningTopicTest.KIND_RETEST.equals(test.getKind()))
+                                .map(LearningTopicTest::getScore)
+                                .findFirst()
+                                .orElse(null);
+                        return new AdminTopicProgress(
+                                t.getTopicKey(),
+                                t.getSkillName(),
+                                t.getProgramStage() == null ? "FOUNDATION" : t.getProgramStage(),
+                                t.getTitle(),
+                                t.getStatus(),
+                                t.getBaselineScore(),
+                                bestScore,
+                                retestScore,
+                                topicTests.size(),
+                                t.getStartedAt(),
+                                t.getCompletedAt());
+                    }).toList();
+
             List<AdminDailyActivity> daily = buildDailyActivity(topics, submitted, practiceByDay);
 
             out.add(new AdminCandidateLearningSummary(
@@ -186,7 +215,7 @@ public class LearningTrackingService {
                     testsTaken, testsPassed, avgTestScore,
                     practiceAnswered, practiceCorrect, streak,
                     analyzer.jobKeySkills(plan.getJobPrefix()),
-                    skillProgress, daily, recentTests));
+                    skillProgress, topicProgress, daily, recentTests));
         }
         return out;
     }
