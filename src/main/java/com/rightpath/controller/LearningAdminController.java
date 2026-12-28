@@ -16,8 +16,12 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.rightpath.dto.learning.LearningDtos.AccessPreview;
 import com.rightpath.dto.learning.LearningDtos.AccessPreviewRequest;
+import com.rightpath.dto.learning.LearningDtos.BulkAccessRequest;
+import com.rightpath.dto.learning.LearningDtos.BulkAccessResponse;
 import com.rightpath.dto.learning.LearningDtos.CandidateAccessUpdate;
 import com.rightpath.dto.learning.LearningDtos.CandidateAccessView;
+import com.rightpath.dto.learning.LearningDtos.CandidateJobAccessRow;
+import com.rightpath.dto.learning.LearningDtos.JobAccessLookupRequest;
 import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
 import com.rightpath.dto.learning.LearningDtos.LearningUpdateReviewRequest;
 import com.rightpath.dto.learning.LearningDtos.LearningUpdateView;
@@ -25,6 +29,7 @@ import com.rightpath.dto.learning.LearningDtos.SupportRequestUpdate;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.CandidateAccessAdminService;
+import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.LearningTrackingService;
 import com.rightpath.service.learning.LearningUpdateService;
 
@@ -42,13 +47,15 @@ import jakarta.validation.Valid;
 public class LearningAdminController {
 
     private final CandidateAccessAdminService access;
+    private final LearningEntitlementService entitlements;
     private final CareerService career;
     private final LearningTrackingService tracking;
     private final LearningUpdateService updates;
 
-    public LearningAdminController(CandidateAccessAdminService access, CareerService career,
-            LearningTrackingService tracking, LearningUpdateService updates) {
+    public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
+            CareerService career, LearningTrackingService tracking) {
         this.access = access;
+        this.entitlements = entitlements;
         this.career = career;
         this.tracking = tracking;
         this.updates = updates;
@@ -70,6 +77,18 @@ public class LearningAdminController {
     @PostMapping("/access/preview")
     public AccessPreview preview(@RequestParam String email, @Valid @RequestBody AccessPreviewRequest request) {
         return access.preview(email, request);
+    }
+
+    /** Effective result visibility for one job and plan switches for a batch of candidates. */
+    @PostMapping("/access/by-job")
+    public List<CandidateJobAccessRow> accessByJob(@Valid @RequestBody JobAccessLookupRequest request) {
+        return entitlements.jobAccessRows(request.jobPrefix(), request.candidateEmails());
+    }
+
+    /** Bulk release/hide L1-L4 results for ONE job and/or enable/disable Learn, Grow, Career for selected candidates. */
+    @PostMapping("/access/bulk")
+    public BulkAccessResponse bulkUpdateAccess(@Valid @RequestBody BulkAccessRequest request, Authentication auth) {
+        return entitlements.bulkUpdateForJob(request, auth.getName());
     }
 
     /** Candidate learning progress, per-skill mastery & MCQ scores, and daily learning/assessment log. */

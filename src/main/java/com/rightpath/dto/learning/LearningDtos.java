@@ -87,6 +87,49 @@ public final class LearningDtos {
             @NotBlank String jobPrefix) {
     }
 
+    /** Bulk read request for a specific job and list of candidate emails. */
+    public record JobAccessLookupRequest(
+            @NotBlank String jobPrefix,
+            List<@NotBlank String> candidateEmails) {
+    }
+
+    /** Effective per-job result visibility and plan flags for one candidate row. */
+    public record CandidateJobAccessRow(
+            String candidateEmail,
+            boolean learnEnabled,
+            boolean growEnabled,
+            boolean careerEnabled,
+            boolean showL1,
+            boolean showL2,
+            boolean showL3,
+            boolean showL4,
+            String updatedBy,
+            LocalDateTime updatedAt) {
+    }
+
+    /**
+     * Bulk update for a specific job and selected candidates.
+     * Null fields are left unchanged so admins can update only selected levels or plans.
+     */
+    public record BulkAccessRequest(
+            @NotBlank String jobPrefix,
+            @jakarta.validation.constraints.NotEmpty List<@NotBlank String> candidateEmails,
+            Boolean showL1,
+            Boolean showL2,
+            Boolean showL3,
+            Boolean showL4,
+            Boolean learnEnabled,
+            Boolean growEnabled,
+            Boolean careerEnabled) {
+    }
+
+    public record BulkAccessResponse(
+            String jobPrefix,
+            int updatedCount,
+            int skippedCount,
+            List<CandidateJobAccessRow> rows) {
+    }
+
     public record AccessPreview(
             String jobPrefix,
             String jobTitle,
@@ -393,10 +436,17 @@ public final class LearningDtos {
             LocalDateTime endedAt) {
     }
 
-    public record GrowStartRequest(@NotBlank String topicId) {
+    public record GrowStartRequest(
+            @NotBlank String topicId,
+            @Size(max = 40) String language,
+            @Size(max = 20) String difficulty) {
     }
 
-    public record GrowRespondRequest(@NotBlank String sessionId, @NotBlank @Size(max = 4000) String answerText) {
+    public record GrowRespondRequest(
+            @NotBlank String sessionId,
+            @NotBlank @Size(max = 4000) String answerText,
+            @Size(max = 40) String language,
+            @Size(max = 20) String difficulty) {
     }
 
     public record GrowEndRequest(@NotBlank String sessionId) {
@@ -410,7 +460,8 @@ public final class LearningDtos {
 
     public record SpeakProfessorRequest(
             @NotBlank @Size(max = 4000) String question,
-            List<SpeakTurn> history) {
+            List<SpeakTurn> history,
+            @Size(max = 40) String language) {
     }
 
     public record SpeakProfessorResponse(

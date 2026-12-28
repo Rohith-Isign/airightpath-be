@@ -2,6 +2,9 @@ package com.rightpath.controller;
 
 import java.util.List;
 
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -56,6 +59,19 @@ public class CommunicationController {
     @GetMapping("/attempts/{id}")
     public AttemptView attempt(@PathVariable String id, Authentication auth) {
         return communication.attempt(auth.getName(), id);
+    }
+
+    /** Real MP3 audio for a Listening attempt; returns 204 if TTS is unavailable so the browser can fall back. */
+    @GetMapping(value = "/attempts/{id}/audio", produces = "audio/mpeg")
+    public ResponseEntity<byte[]> audio(@PathVariable String id, Authentication auth) {
+        byte[] mp3 = communication.audio(auth.getName(), id);
+        if (mp3 == null || mp3.length == 0) {
+            return ResponseEntity.noContent().build();
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("audio/mpeg"))
+                .cacheControl(CacheControl.maxAge(java.time.Duration.ofHours(1)).cachePrivate())
+                .body(mp3);
     }
 
     @PostMapping("/attempts/{id}/submit")

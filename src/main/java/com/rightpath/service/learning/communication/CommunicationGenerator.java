@@ -40,10 +40,18 @@ public class CommunicationGenerator {
     private static final int TIMEOUT_SECONDS = 150;
 
     /** Themes rotated into prompts so repeated attempts get fresh content. */
-    private static final List<String> THEMES = List.of("college life", "a first job", "travel", "health and fitness",
+    private static final List<String> THEMES = List.of("college life", "a first job", "travel delays", "health and fitness",
             "online shopping", "a hackathon", "remote work", "artificial intelligence", "the environment",
             "a team project", "customer support", "startups", "public transport", "learning a new skill",
-            "festivals", "sports", "banking apps", "smartphones", "cyber security", "teamwork");
+            "festivals", "sports", "banking apps", "smartphones", "cyber security", "teamwork",
+            "a product launch", "cloud outages", "supply chain shifts", "event logistics", "urban planning",
+            "renewable energy", "space exploration", "digital payments", "food delivery", "library updates",
+            "research breakthroughs", "career transitions", "workplace mentoring", "data privacy");
+
+    /** Single-speaker audio styles rotated for unpredictable listening clips. */
+    private static final List<String> AUDIO_STYLES = List.of("news bulletin", "voice memo", "podcast segment",
+            "public announcement", "project status briefing", "incident debrief", "keynote excerpt",
+            "audio guide", "story narration", "training monologue");
 
     private static final Pattern FILLERS = Pattern.compile(
             "\\b(um+|uh+|erm|hmm|like|you know|basically|actually|i mean|kind of|sort of)\\b",
@@ -71,14 +79,109 @@ public class CommunicationGenerator {
                 + (avoidTitles.isEmpty() ? "" : "\nDo not repeat these recent titles: " + String.join("; ", avoidTitles))
                 + "\nReturn only JSON.\n";
         return switch (type.skill()) {
-            case LISTENING -> passage(type, level, common, "script", "a script to be read aloud (dialogue lines start with the speaker's name and a colon)",
-                    passageWords(level, true), 5);
+            case LISTENING -> listeningAudio(type, level, common);
             case READING -> passage(type, level, common, "passage", "a reading passage", passageWords(level, false), 5);
             case ASSESSMENT -> quiz(type, common, 10);
             case SPEAKING -> speaking(type, level, common);
             case WRITING -> writing(type, level, common);
             case EXAM -> exam(level, common);
         };
+    }
+
+    /**
+     * Builds a fresh 1.3–3 minute single-speaker listening narration (no dialogue)
+     * paired with mixed MCQ and True/False comprehension questions.
+     */
+    private Generated listeningAudio(TaskType type, Level level, String common) {
+        String words = passageWords(level, true);
+        String style = AUDIO_STYLES.get(ThreadLocalRandom.current().nextInt(AUDIO_STYLES.size()));
+        int seedTag = ThreadLocalRandom.current().nextInt(1000, 9999);
+        JsonNode root = ai.askJson(common
+                + "Format style: " + style + " (variation #" + seedTag + " — make names, places, numbers, and events completely unexpected and original).\n"
+                + "Write a natural single-speaker spoken audio script of " + words + " words (roughly 1.5 to 3 minutes when read aloud). "
+                + "CRITICAL: It MUST be a single narrator speaking continuously — NO dialogue, NO multiple speakers, NO speaker labels like 'Alex:', NO bullet points, NO headings, and NO markdown.\n"
+                + "Then write EXACTLY 6 comprehension questions directly based on the situation in the audio:\n"
+                + "- 4 questions with type \"MCQ\" (main idea, specific fact, cause/effect, inference or word meaning), each with exactly 4 distinct options and answerIndex (0-3).\n"
+                + "- 2 questions with type \"TRUE_FALSE\", each with options [\"True\",\"False\"] and answerIndex (0 for True, 1 for False).\n"
+                + "Include a short one-line explanation for every question.\n"
+                + "JSON: {\"title\":\"...\",\"script\":\"...\",\"questions\":[{\"type\":\"MCQ\",\"question\":\"...\","
+                + "\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answerIndex\":0,\"explanation\":\"...\"},"
+                + "{\"type\":\"TRUE_FALSE\",\"question\":\"...\",\"options\":[\"True\",\"False\"],\"answerIndex\":0,\"explanation\":\"...\"}]}",
+                TIMEOUT_SECONDS);
+        String text = LearningAi.text(root, "script", "").trim();
+        int count = wordCount(text);
+        if (count < 120) {
+            throw new AiServiceException("Could not prepare this audio clip, please try again");
+        }
+        ObjectNode task = mapper.createObjectNode();
+        ObjectNode answer = mapper.createObjectNode();
+        task.put("kind", "LISTENING");
+        task.put("script", text);
+        task.put("style", style);
+        task.put("wordCount", count);
+        // Natural spoken narration averages ~140-150 words per minute (~2.4 words/sec).
+        task.put("estimatedSeconds", Math.max(80, Math.min(190, Math.round(count / 2.4f))));
+        addMixedQuestions(root.path("questions"), 4, task.putArray("questions"), answer.putArray("answers"),
+                answer.putArray("explanations"));
+        return new Generated(LearningAi.text(root, "title", type.title()), task, answer);
+    }
+
+    /**
+     * Copies mixed MCQ (4 shuffled distinct options) and TRUE_FALSE (fixed True/False options)
+     * questions into {@code taskQuestions} and stores keys in {@code answers}/{@code explanations}.
+     */
+    int addMixedQuestions(JsonNode source, int min, ArrayNode taskQuestions, ArrayNode answers,
+            ArrayNode explanations) {
+        int kept = 0;
+        for (JsonNode q : source) {
+            String question = LearningAi.text(q, "question", "");
+            String qType = LearningAi.text(q, "type", "MCQ").toUpperCase(Locale.ROOT);
+            List<String> rawOptions = new ArrayList<>();
+            q.path("options").forEach(o -> rawOptions.add(o.asText("").trim()));
+            int answerIndex = q.path("answerIndex").asInt(-1);
+            if (question.isBlank()) {
+                continue;
+            }
+            boolean isTrueFalse = "TRUE_FALSE".equals(qType)
+                    || (rawOptions.size() == 2
+                            && rawOptions.stream().anyMatch(o -> o.equalsIgnoreCase("true"))
+                            && rawOptions.stream().anyMatch(o -> o.equalsIgnoreCase("false")));
+            if (isTrueFalse) {
+                if (rawOptions.size() != 2 || answerIndex < 0 || answerIndex > 1) {
+                    continue;
+                }
+                boolean answerIsTrue = rawOptions.get(answerIndex).equalsIgnoreCase("true");
+                ObjectNode out = taskQuestions.addObject();
+                out.put("type", "TRUE_FALSE");
+                out.put("question", question);
+                ArrayNode opts = out.putArray("options");
+                opts.add("True");
+                opts.add("False");
+                answers.add(answerIsTrue ? 0 : 1);
+                explanations.add(LearningAi.text(q, "explanation", ""));
+                kept++;
+            } else {
+                if (rawOptions.size() != 4 || answerIndex < 0 || answerIndex > 3
+                        || rawOptions.stream().anyMatch(String::isBlank)
+                        || rawOptions.stream().map(o -> o.toLowerCase(Locale.ROOT)).distinct().count() != 4) {
+                    continue;
+                }
+                String correct = rawOptions.get(answerIndex);
+                Collections.shuffle(rawOptions);
+                ObjectNode out = taskQuestions.addObject();
+                out.put("type", "MCQ");
+                out.put("question", question);
+                ArrayNode opts = out.putArray("options");
+                rawOptions.forEach(opts::add);
+                answers.add(rawOptions.indexOf(correct));
+                explanations.add(LearningAi.text(q, "explanation", ""));
+                kept++;
+            }
+        }
+        if (kept < min) {
+            throw new AiServiceException("Could not prepare this audio exercise, please try again");
+        }
+        return kept;
     }
 
     private Generated passage(TaskType type, Level level, String common, String field, String what, String words,
@@ -370,9 +473,9 @@ public class CommunicationGenerator {
 
     private static String passageWords(Level level, boolean listening) {
         return switch (level) {
-            case BEGINNER -> listening ? "100-150" : "150-220";
-            case INTERMEDIATE -> listening ? "150-220" : "250-350";
-            case ADVANCED -> listening ? "220-300" : "350-450";
+            case BEGINNER -> listening ? "210-250" : "150-220";
+            case INTERMEDIATE -> listening ? "260-340" : "250-350";
+            case ADVANCED -> listening ? "330-420" : "350-450";
         };
     }
 

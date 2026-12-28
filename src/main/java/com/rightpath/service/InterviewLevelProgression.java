@@ -662,6 +662,27 @@ public class InterviewLevelProgression {
     }
 
     /**
+     * Every interviewer turn spent on a skill: new questions, coding tasks and follow-ups. The interview's question
+     * limit is spent by all of them, so a skill's share of it is counted the same way; counting only new questions let
+     * follow-ups use up the limit and the last skills were cut short of their weight.
+     */
+    static int turnsOn(List<VoiceConversationEntry> entries, List<String> required, String skill) {
+        int count = 0;
+        String running = null;
+        for (VoiceConversationEntry entry : entries) {
+            if (entry.getRole() != ConversationRole.INTERVIEWER) continue;
+            boolean followUp = entry.getTurnKind() != null && entry.getTurnKind() != com.rightpath.enums.TurnKind.NEW_QUESTION;
+            if (entry.getSkill() != null && !entry.getSkill().isBlank()) {
+                running = canonical(entry.getSkill(), required);
+            } else if (!followUp) {
+                running = null;
+            }
+            if (entry.getLevel() != null && skill.equals(running)) count++;
+        }
+        return count;
+    }
+
+    /**
      * Whether a skill has used its fair share of the interview's question limit. Skills are still asked one at a time,
      * each as one continuous block (coming back to a topic later reads to the candidate as a repeat), but no skill may
      * take the questions the later ones need: a 1 h 51 min interview spent 40 questions on Core Java and Spring Boot and
@@ -678,11 +699,11 @@ public class InterviewLevelProgression {
         if (maxQuestions <= 0 || required == null || required.isEmpty()) {
             return false;
         }
-        return questionsOn(entries, required, skill) >= shareOf(entries, required, states, skill, maxQuestions);
+        return turnsOn(entries, required, skill) >= shareOf(entries, required, states, skill, maxQuestions);
     }
 
     /**
-     * The number of new questions the skill is to get out of the limit: its weight's share of what is left after the
+     * The number of turns the skill is to get out of the limit: its weight's share of what is left after the
      * reserve and the earlier skills' questions, or an even split without weights. Never less than three with weights
      * (a light skill still gets a real look) and never less than one level's worth without.
      */
@@ -694,8 +715,8 @@ public class InterviewLevelProgression {
             if (other.equals(skill)) {
                 continue;
             }
-            if (states.containsKey(other) || questionsOn(entries, required, other) > 0) {
-                spentOnOthers += questionsOn(entries, required, other);
+            if (states.containsKey(other) || turnsOn(entries, required, other) > 0) {
+                spentOnOthers += turnsOn(entries, required, other);
             } else {
                 waiting++;
             }
@@ -707,7 +728,7 @@ public class InterviewLevelProgression {
         double ahead = 0;
         if (mine > 0) {
             for (String other : required) {
-                if (!other.equals(skill) && !states.containsKey(other) && questionsOn(entries, required, other) == 0) {
+                if (!other.equals(skill) && !states.containsKey(other) && turnsOn(entries, required, other) == 0) {
                     ahead += com.rightpath.util.WeightedSkills.weightIn(required, other);
                 }
             }
@@ -733,7 +754,7 @@ public class InterviewLevelProgression {
                 || timeShareSpent(entries, required, skill)) {
             return false;
         }
-        return questionsOn(entries, required, skill) < shareOf(entries, required, states, skill, maxQuestions);
+        return turnsOn(entries, required, skill) < shareOf(entries, required, states, skill, maxQuestions);
     }
 
     /**
