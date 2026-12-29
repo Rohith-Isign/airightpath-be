@@ -46,6 +46,7 @@ public class Assessment {
 	private long version;
 
     @Enumerated(EnumType.STRING)
+    @Column(name = "assessment_type", columnDefinition = "varchar(32)")
     private AssessmentType assessmentType;
     @Column(name = "uploaded_by")
     private String uploadedBy;

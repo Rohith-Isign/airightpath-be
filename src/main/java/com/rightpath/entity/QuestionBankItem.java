@@ -50,7 +50,7 @@ public class QuestionBankItem {
 	private String jobPrefix;
 
 	@Enumerated(EnumType.STRING)
-	@Column(name = "assessment_type", nullable = false, length = 16)
+	@Column(name = "assessment_type", nullable = false, length = 32)
 	private AssessmentType assessmentType;
 
 	/** SHA-256 of the normalised wording; see {@code QuestionBankTracker#fingerprint}. */

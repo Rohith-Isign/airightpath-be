@@ -12,6 +12,9 @@ public enum PromptType {
 	APTITUDE,
 	CODING,
 
+	/** L1 — advanced expert-level single DSA coding question. */
+	CODING_EXPERT,
+
 	/**
 	 * The original, round-agnostic interview prompt.
 	 *

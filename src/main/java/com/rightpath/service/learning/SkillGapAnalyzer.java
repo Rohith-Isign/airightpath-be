@@ -248,12 +248,18 @@ public class SkillGapAnalyzer {
             String skill = switch (result.getAssessmentType()) {
                 case APTITUDE -> "Aptitude and reasoning";
                 case CODING -> "Coding and problem solving";
+                case CODING_EXPERT -> "Advanced DSA coding";
             };
-            sources.add(new EvidenceSource(stage, "L1 " + result.getAssessmentType().name().toLowerCase(Locale.ROOT)
+            String typeLabel = switch (result.getAssessmentType()) {
+                case APTITUDE -> "aptitude";
+                case CODING -> "coding";
+                case CODING_EXPERT -> "expert DSA coding";
+            };
+            sources.add(new EvidenceSource(stage, "L1 " + typeLabel
                     + " assessment", result.getSubmittedAt(), pct, 0, List.of(), false, false));
             asOf = max(asOf, result.getSubmittedAt());
             roundScores.add(new SkillRoundScore(skill, stage, pct));
-            String evidence = "Scored " + pct + "% in the L1 " + result.getAssessmentType().name().toLowerCase(Locale.ROOT)
+            String evidence = "Scored " + pct + "% in the L1 " + typeLabel
                     + " assessment.";
             if (pct >= TARGET_SCORE) {
                 strengths.putIfAbsent(key(skill), new SkillStrength(skill, pct, stage, evidence));

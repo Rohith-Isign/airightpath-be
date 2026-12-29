@@ -1,5 +1,5 @@
 package com.rightpath.enums;
 
 public enum AssessmentType {
-    APTITUDE, CODING
+    APTITUDE, CODING, CODING_EXPERT
 }
