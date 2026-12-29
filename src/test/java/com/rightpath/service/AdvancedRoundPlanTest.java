@@ -2,6 +2,7 @@ package com.rightpath.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -155,6 +156,30 @@ class AdvancedRoundPlanTest {
         for (int i = 0; i < 5; i++) rated(even, "Java", "BASIC", 8);
         for (int i = 0; i < 5; i++) rated(even, "Java", "INTERMEDIATE", 8);
         assertEquals("SQL", plan.expectedNext(even, List.of("Java", "SQL", "HTML"), 36).skill());
+    }
+
+    @Test
+    void aFullInterviewSpendsItsQuestionsInProportionToTheWeights() {
+        org.springframework.test.util.ReflectionTestUtils.setField(plan, "topLevel", "INTERMEDIATE");
+        plan.setCodingSkills("cobol");
+        var weighted = new com.rightpath.util.WeightedSkills(
+                List.of("sql", "spring boot", "css", "html", "java script", "react", "java"),
+                java.util.Map.of("sql", 50.0, "spring boot", 12.0, "css", 10.0, "html", 10.0,
+                        "java script", 10.0, "react", 7.0, "java", 1.0));
+        int max = 53;
+        List<VoiceConversationEntry> history = new ArrayList<>();
+        java.util.Map<String, Integer> asked = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < max; i++) {
+            var next = plan.expectedNext(history, weighted, max);
+            if (next == null || next.skill() == null) break;
+            rated(history, next.skill(), next.level(), 7);
+            asked.merge(next.skill(), 1, Integer::sum);
+        }
+        System.out.println("DISTRIBUTION " + asked);
+        assertTrue(asked.get("sql") >= 20, "sql should take the largest share: " + asked);
+        assertTrue(asked.get("sql") > asked.get("css"), asked.toString());
+        assertTrue(asked.get("java") <= 4, asked.toString());
+        assertTrue(asked.get("css") >= asked.get("react"), asked.toString());
     }
 
     @Test
