@@ -356,7 +356,8 @@ public class LearningController {
 
     @PostMapping("/tests/submit")
     public TopicTestView submitTest(@Valid @RequestBody TestSubmitRequest request, Authentication auth) {
-        return tests.submit(auth.getName(), request.testId(), request.answers());
+        return tests.submit(auth.getName(), request.testId(), request.answers(), request.warnings(),
+                request.endReason());
     }
 
     // ── GROW: AI Professor ────────────────────────────────────────────────

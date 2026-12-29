@@ -262,6 +262,7 @@ public class CareerService {
         analyzer.analyze(email, attempt.getJobPrefix()).gaps()
                 .forEach(g -> baselines.put(SkillGapAnalyzer.key(g.skillName()), g.currentScore()));
 
+        Map<String, Integer> kept = new LinkedHashMap<>();
         Map<String, int[]> perSkill = new LinkedHashMap<>(); // key -> {correct, total}
         Map<String, String> names = new LinkedHashMap<>();
         for (Map<String, Object> q : questions(attempt)) {
@@ -271,6 +272,9 @@ public class CareerService {
             int[] tally = perSkill.computeIfAbsent(k, x -> new int[2]);
             tally[1]++;
             Integer chosen = answers.get(String.valueOf(q.get("id")));
+            if (chosen != null) {
+                kept.put(String.valueOf(q.get("id")), chosen);
+            }
             // An unanswered question counts as wrong: the score is out of everything asked.
             if (chosen != null && chosen.equals(((Number) q.get("correctIndex")).intValue())) {
                 tally[0]++;
@@ -289,6 +293,7 @@ public class CareerService {
                 base.add(b);
             }
         });
+        attempt.setAnswersJson(ai.toJson(kept));
         attempt.setResultJson(ai.toJson(skills));
         attempt.setBaselineScore(average(base));
         attempt.setScore(average(now));

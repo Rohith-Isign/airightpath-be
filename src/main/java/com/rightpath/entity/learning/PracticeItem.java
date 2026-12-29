@@ -91,7 +91,7 @@ public class PracticeItem {
     @Column(nullable = false)
     private int attempts;
 
-    /** The MCQ option chosen; the first answer stands. */
+    /** The MCQ option chosen last; a wrong answer can be taken again. */
     @Column(name = "selected_index")
     private Integer selectedIndex;
 

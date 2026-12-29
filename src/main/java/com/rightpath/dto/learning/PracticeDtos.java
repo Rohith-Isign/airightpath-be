@@ -1,6 +1,7 @@
 package com.rightpath.dto.learning;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -83,6 +84,11 @@ public final class PracticeDtos {
     public record ItemSummary(String id, String kind, String title, String difficulty, String status, int position) {
     }
 
+    /** Admin → candidate profile: one practice question the candidate has answered. */
+    public record PracticeRecordRow(String id, String subjectKey, String subjectTitle, String topicTitle, String kind,
+            String title, String difficulty, String status, int attempts, LocalDateTime solvedAt) {
+    }
+
     // ── One question ──────────────────────────────────────────────────────
 
     public record ItemView(String id, String subjectKey, String subjectTitle, String topicKey, String topicTitle,
@@ -150,6 +156,11 @@ public final class PracticeDtos {
     // ── Answering ─────────────────────────────────────────────────────────
 
     public record McqAnswerRequest(@NotNull @Min(0) @Max(9) Integer selectedIndex) {
+    }
+
+    /** One MCQ answered wrong, for the revision list. */
+    public record MistakeView(String itemId, String title, String subjectKey, String subjectTitle, String topicKey,
+            String topicTitle) {
     }
 
     public record McqAnswerResult(boolean correct, int correctIndex, String explanation, ItemSummary item,

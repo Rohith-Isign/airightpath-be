@@ -119,6 +119,13 @@ public class LearningEntitlementService {
                 .orElse(false);
     }
 
+    /** Lower-case emails of every candidate who has Learn on now. */
+    @Transactional(readOnly = true)
+    public Set<String> learnEnabledEmails() {
+        return repository.findAll().stream().filter(e -> planOn(e, LearningTier.LEARN))
+                .map(e -> e.getCandidateEmail().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
+    }
+
     // ── Result visibility ─────────────────────────────────────────────────
 
     /** The levels the candidate may see for one job: the job override, else their setting, else the default. */

@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -38,7 +39,9 @@ import com.rightpath.dto.learning.PracticeDtos.HubView;
 import com.rightpath.dto.learning.PracticeDtos.ItemSummary;
 import com.rightpath.dto.learning.PracticeDtos.ItemView;
 import com.rightpath.dto.learning.PracticeDtos.McqAnswerResult;
+import com.rightpath.dto.learning.PracticeDtos.MistakeView;
 import com.rightpath.dto.learning.PracticeDtos.McqView;
+import com.rightpath.dto.learning.PracticeDtos.PracticeRecordRow;
 import com.rightpath.dto.learning.PracticeDtos.PracticeStats;
 import com.rightpath.dto.learning.PracticeDtos.SampleView;
 import com.rightpath.dto.learning.PracticeDtos.StreakView;
@@ -89,7 +92,7 @@ import com.rightpath.util.BusinessSchedule;
  *       adds a harder set, up to {@value #MAX_BATCHES_PER_TOPIC} sets per
  *       topic. At most {@value #DAILY_QUESTION_LIMIT} new questions a day per
  *       candidate, which bounds AI cost and stops scripted abuse.</li>
- *   <li><b>MCQ: the first answer stands.</b> The answer and explanation are
+ *   <li><b>MCQ: a right answer stands, a wrong one can be retaken.</b> The answer and explanation are
  *       revealed after answering. Correct = SOLVED, wrong = ATTEMPTED.</li>
  *   <li><b>Coding: Run vs Submit.</b> Run uses the samples (or the candidate's
  *       own input) and is never graded. Submit runs the samples and the hidden
@@ -307,7 +310,7 @@ public class PracticeService {
         for (Topic t : s.topics()) {
             List<PracticeItem> mine = all.stream()
                     .filter(i -> i.getSubjectKey().equals(s.key()) && i.getTopicKey().equals(t.key())).toList();
-            if (mine.isEmpty() || !mine.stream().allMatch(PracticeItem::isSolved)) {
+            if (!PracticeProgress.isMastered(mine)) {
                 return t;
             }
         }
@@ -456,6 +459,53 @@ public class PracticeService {
         return best;
     }
 
+    // ── Final test: coding part ───────────────────────────────────────────
+
+    /**
+     * Coding problems for a final test on this skill: the candidate's unsolved
+     * ones first, then solved ones; writes the subject's first open chapter set
+     * when they have none yet. Empty for a skill with no programming subject.
+     * Each problem is verified (reference solution run on its tests) as in practice.
+     */
+    public List<ItemSummary> finalCoding(String email, String skillName, int count) {
+        Subject s = subjectFor(skillName);
+        if (s == null || !s.hasCoding() || count <= 0) {
+            return List.of();
+        }
+        List<PracticeItem> coding = codingItems(email, s);
+        if (coding.isEmpty()) {
+            List<PracticeItem> all = items.findByCandidateEmailIgnoreCaseAndSubjectKeyOrderByTopicKeyAscPositionAsc(email,
+                    s.key());
+            openTopic(email, s.key(), firstOpenTopic(s, all).key(), false);
+            coding = codingItems(email, s);
+        }
+        return coding.stream()
+                .sorted(Comparator.comparing(PracticeItem::isSolved).thenComparing(PracticeItem::getTopicKey)
+                        .thenComparingInt(PracticeItem::getPosition))
+                .limit(count).map(PracticeService::summary).toList();
+    }
+
+    private List<PracticeItem> codingItems(String email, Subject s) {
+        return items.findByCandidateEmailIgnoreCaseAndSubjectKeyOrderByTopicKeyAscPositionAsc(email, s.key()).stream()
+                .filter(i -> PracticeItem.CODING.equals(i.getKind())).toList();
+    }
+
+    /** Current status of the candidate's own practice items; missing ids are left out. */
+    @Transactional(readOnly = true)
+    public Map<String, String> statuses(String email, List<String> itemIds) {
+        Map<String, String> out = new HashMap<>();
+        for (String id : itemIds) {
+            items.findByItemKeyAndCandidateEmailIgnoreCase(id, email).ifPresent(i -> out.put(id, i.getStatus()));
+        }
+        return out;
+    }
+
+    /** The practice subject's title for a skill, or the skill itself. */
+    public static String subjectTitle(String skillName) {
+        Subject s = subjectFor(skillName);
+        return s == null ? skillName : s.title();
+    }
+
     // ── Roadmap → tutorial ────────────────────────────────────────────────
 
     /** At most this many chapters are suggested per skill, so the advice stays focused. */
@@ -544,7 +594,7 @@ public class PracticeService {
     }
 
     private static boolean mastered(List<PracticeItem> list) {
-        return !list.isEmpty() && list.stream().allMatch(PracticeItem::isSolved);
+        return PracticeProgress.isMastered(list);
     }
 
     /** Words that carry meaning for matching: lower-case, 3+ letters, plural "s" dropped, filler and the subject's own name removed. */
@@ -592,7 +642,7 @@ public class PracticeService {
         int solved = (int) sorted.stream().filter(PracticeItem::isSolved).count();
         int mcq = (int) sorted.stream().filter(i -> PracticeItem.MCQ.equals(i.getKind())).count();
         return new TopicRow(t.key(), t.title(), t.level().name(), t.focus(), mcq, sorted.size() - mcq, solved,
-                sorted.size() - solved, !sorted.isEmpty() && solved == sorted.size(), accuracy(sorted),
+                sorted.size() - solved, PracticeProgress.isMastered(sorted), accuracy(sorted),
                 isWeak(sorted, WEAK_TOPIC_MIN_ATTEMPTS), batches(sorted) < MAX_BATCHES_PER_TOPIC, sorted.stream().map(PracticeService::summary).toList());
     }
 
@@ -826,6 +876,53 @@ public class PracticeService {
 
     // ── MCQ ───────────────────────────────────────────────────────────────
 
+    /**
+     * "Revise my mistakes": every MCQ the candidate answered wrong, newest chapter
+     * order kept, with where it comes from. Their questions only.
+     */
+    @Transactional(readOnly = true)
+    public List<MistakeView> mistakes(String email) {
+        entitlements.require(email, LearningTier.LEARN);
+        return items.findByCandidateEmailIgnoreCase(email).stream()
+                .filter(i -> PracticeItem.MCQ.equals(i.getKind()) && PracticeItem.ATTEMPTED.equals(i.getStatus()))
+                .sorted(Comparator.comparing(PracticeItem::getSubjectKey).thenComparing(PracticeItem::getTopicKey)
+                        .thenComparingInt(PracticeItem::getPosition))
+                .map(i -> {
+                    Subject s = PracticeCatalog.subject(i.getSubjectKey()).orElse(null);
+                    String topicTitle = s == null ? i.getTopicKey()
+                            : s.topic(i.getTopicKey()).map(Topic::title).orElse(i.getTopicKey());
+                    return new MistakeView(i.getItemKey(), i.getTitle(), i.getSubjectKey(),
+                            s == null ? i.getSubjectKey() : s.title(), i.getTopicKey(), topicTitle);
+                })
+                .toList();
+    }
+
+    // ── Admin: a candidate's record (the controller checks the permission) ─
+
+    /** Every practice question the candidate has answered or tried, by subject and chapter. */
+    @Transactional(readOnly = true)
+    public List<PracticeRecordRow> recordForAdmin(String email) {
+        return items.findByCandidateEmailIgnoreCase(email).stream()
+                .filter(i -> !PracticeItem.NOT_STARTED.equals(i.getStatus()) || i.getLastCode() != null)
+                .sorted(Comparator.comparing(PracticeItem::getSubjectKey).thenComparing(PracticeItem::getTopicKey)
+                        .thenComparingInt(PracticeItem::getPosition))
+                .map(i -> {
+                    Subject s = PracticeCatalog.subject(i.getSubjectKey()).orElse(null);
+                    String topicTitle = s == null ? i.getTopicKey()
+                            : s.topic(i.getTopicKey()).map(Topic::title).orElse(i.getTopicKey());
+                    return new PracticeRecordRow(i.getItemKey(), i.getSubjectKey(),
+                            s == null ? i.getSubjectKey() : s.title(), topicTitle, i.getKind(), i.getTitle(),
+                            i.getDifficulty(), i.getStatus(), i.getAttempts(), i.getSolvedAt());
+                })
+                .toList();
+    }
+
+    /** One question as the candidate left it: the option they chose, or the code they wrote. */
+    @Transactional(readOnly = true)
+    public ItemView itemForAdmin(String email, String itemId) {
+        return view(own(email, itemId), email);
+    }
+
     public McqAnswerResult answerMcq(String email, String itemId, int selectedIndex) {
         entitlements.require(email, LearningTier.LEARN);
         return tx.execute(status -> {
@@ -838,15 +935,15 @@ public class PracticeService {
             if (selectedIndex < 0 || selectedIndex >= c.options().size()) {
                 throw new IllegalArgumentException("Choose one of the options.");
             }
-            if (item.getSelectedIndex() != null) {
-                // The first answer stands; asking again returns the recorded result.
+            if (item.isSolved()) {
+                // A right answer stands; a wrong one can be taken again.
                 return new McqAnswerResult(item.getSelectedIndex() == a.correctIndex(), a.correctIndex(),
                         a.explanation(), summary(item), List.of());
             }
             List<BadgeView> before = badges(email);
             boolean correct = selectedIndex == a.correctIndex();
             item.setSelectedIndex(selectedIndex);
-            item.setAttempts(1);
+            item.setAttempts(item.getAttempts() + 1);
             item.setStatus(correct ? PracticeItem.SOLVED : PracticeItem.ATTEMPTED);
             if (correct) {
                 item.setSolvedAt(LocalDateTime.now());

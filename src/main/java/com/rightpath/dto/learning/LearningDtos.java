@@ -378,7 +378,16 @@ public final class LearningDtos {
             Integer previousScore,
             List<TopicTestScore> topicScores,
             LocalDateTime createdAt,
-            LocalDateTime submittedAt) {
+            LocalDateTime submittedAt,
+            /** FINAL only: the coding part, solved in the practice editor against hidden tests. */
+            List<FinalCodingView> coding,
+            /** FINAL only: coding problems that must be solved to pass. */
+            int codingToPass) {
+    }
+
+    /** One coding problem of a final test; {@code status} is NOT_STARTED, ATTEMPTED or SOLVED. */
+    public record FinalCodingView(String itemId, String title, String skill, String subjectTitle, String difficulty,
+            String status) {
     }
 
     /** {@code kind} is TOPIC or RETEST. */
@@ -389,7 +398,9 @@ public final class LearningDtos {
     }
 
     /** Unanswered questions may be left out of {@code answers}; they are marked wrong. */
-    public record TestSubmitRequest(@NotBlank String testId, @NotNull Map<String, Integer> answers) {
+    /** {@code warnings} and {@code endReason}: from the proctored final test; null on other tests. */
+    public record TestSubmitRequest(@NotBlank String testId, @NotNull Map<String, Integer> answers,
+            @Min(0) Integer warnings, @Size(max = 300) String endReason) {
     }
 
     // ── Dashboard ─────────────────────────────────────────────────────────

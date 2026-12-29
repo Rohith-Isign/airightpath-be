@@ -27,9 +27,11 @@ import com.rightpath.dto.learning.LearningDtos.LearningUpdateReviewRequest;
 import com.rightpath.dto.learning.LearningDtos.LearningUpdateView;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestUpdate;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
+import com.rightpath.dto.learning.LearningOverviewDtos.LearnerRow;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.CandidateAccessAdminService;
 import com.rightpath.service.learning.LearningEntitlementService;
+import com.rightpath.service.learning.LearningOverviewService;
 import com.rightpath.service.learning.LearningTrackingService;
 import com.rightpath.service.learning.LearningUpdateService;
 
@@ -51,6 +53,7 @@ public class LearningAdminController {
     private final CareerService career;
     private final LearningTrackingService tracking;
     private final LearningUpdateService updates;
+    private final LearningOverviewService overview;
 
     public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
             CareerService career, LearningTrackingService tracking, LearningUpdateService updates) {
@@ -59,6 +62,7 @@ public class LearningAdminController {
         this.career = career;
         this.tracking = tracking;
         this.updates = updates;
+        this.overview = overview;
     }
 
     /** The Manage Access drawer: L1-L4 result visibility, per-job overrides, and the Learn / Grow / Career plans. */
@@ -89,6 +93,12 @@ public class LearningAdminController {
     @PostMapping("/access/bulk")
     public BulkAccessResponse bulkUpdateAccess(@Valid @RequestBody BulkAccessRequest request, Authentication auth) {
         return entitlements.bulkUpdateForJob(request, auth.getName());
+    }
+
+    /** Every learner and their progress on each job, on one page. */
+    @GetMapping("/learners")
+    public List<LearnerRow> learners() {
+        return overview.learners();
     }
 
     /** Candidate learning progress, per-skill mastery & MCQ scores, and daily learning/assessment log. */

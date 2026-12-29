@@ -19,6 +19,7 @@ import com.rightpath.dto.learning.LearningDtos.AdminSkillProgress;
 import com.rightpath.dto.learning.LearningDtos.AdminTestAttempt;
 import com.rightpath.dto.learning.LearningDtos.AdminTopicProgress;
 import com.rightpath.entity.learning.CommunicationAttempt;
+import com.rightpath.entity.learning.LearningCodingAttempt;
 import com.rightpath.entity.learning.LearningPlan;
 import com.rightpath.entity.learning.LearningPracticeQuestion;
 import com.rightpath.entity.learning.LearningTopic;
@@ -27,6 +28,7 @@ import com.rightpath.entity.learning.PracticeActivity;
 import com.rightpath.entity.learning.PracticeItem;
 import com.rightpath.entity.learning.ReassessmentAttempt;
 import com.rightpath.repository.learning.CommunicationAttemptRepository;
+import com.rightpath.repository.learning.LearningCodingAttemptRepository;
 import com.rightpath.repository.learning.LearningPlanRepository;
 import com.rightpath.repository.learning.LearningPracticeQuestionRepository;
 import com.rightpath.repository.learning.LearningTopicRepository;
@@ -34,6 +36,7 @@ import com.rightpath.repository.learning.LearningTopicTestRepository;
 import com.rightpath.repository.learning.PracticeActivityRepository;
 import com.rightpath.repository.learning.PracticeItemRepository;
 import com.rightpath.repository.learning.ReassessmentAttemptRepository;
+import com.rightpath.service.learning.practice.CodingTopic;
 import com.rightpath.service.learning.practice.PracticeCatalog;
 
 /**
@@ -61,6 +64,7 @@ public class LearningTrackingService {
     private final PracticeItemRepository practiceItemRepository;
     private final ReassessmentAttemptRepository reassessmentRepository;
     private final CommunicationAttemptRepository communicationRepository;
+    private final LearningCodingAttemptRepository codingTestRepository;
     private final SkillGapAnalyzer analyzer;
 
     public LearningTrackingService(LearningPlanRepository planRepository,
@@ -71,6 +75,7 @@ public class LearningTrackingService {
             PracticeItemRepository practiceItemRepository,
             ReassessmentAttemptRepository reassessmentRepository,
             CommunicationAttemptRepository communicationRepository,
+            LearningCodingAttemptRepository codingTestRepository,
             SkillGapAnalyzer analyzer) {
         this.planRepository = planRepository;
         this.topicRepository = topicRepository;
@@ -80,6 +85,7 @@ public class LearningTrackingService {
         this.practiceItemRepository = practiceItemRepository;
         this.reassessmentRepository = reassessmentRepository;
         this.communicationRepository = communicationRepository;
+        this.codingTestRepository = codingTestRepository;
         this.analyzer = analyzer;
     }
 
@@ -138,8 +144,13 @@ public class LearningTrackingService {
                         c.getSubmittedAt() != null ? c.getSubmittedAt() : c.getCreatedAt()))
                 .toList();
 
+        List<LearningCodingAttempt> codingTests = codingTestRepository.findByCandidateEmailIgnoreCase(email).stream()
+                .filter(a -> LearningCodingAttempt.SUBMITTED.equals(a.getStatus()) && a.getScore() != null)
+                .toList();
+
         if (plans.isEmpty()) {
             List<AdminTestAttempt> allNonPlan = new ArrayList<>();
+            allNonPlan.addAll(codingTestExams(codingTests, jobPrefix));
             allNonPlan.addAll(practiceChapterExams);
             allNonPlan.addAll(commExams);
             if (jobPrefix != null && !jobPrefix.isBlank()) {
@@ -241,6 +252,7 @@ public class LearningTrackingService {
                         t.getPassed(), t.getSubmittedAt()));
             }
             allExams.addAll(practiceChapterExams);
+            allExams.addAll(codingTestExams(codingTests, plan.getJobPrefix()));
             allExams.addAll(buildReassessments(email, plan.getJobPrefix()));
             allExams.addAll(commExams);
             allExams.sort(bySubmittedDesc());
@@ -343,6 +355,22 @@ public class LearningTrackingService {
                     latest));
         }
         return out;
+    }
+
+    /** Practice, weekly and final coding tests of one job, or of every job when none is given. */
+    private static List<AdminTestAttempt> codingTestExams(List<LearningCodingAttempt> tests, String jobPrefix) {
+        return tests.stream()
+                .filter(a -> jobPrefix == null || jobPrefix.isBlank() || jobPrefix.equalsIgnoreCase(a.getJobPrefix()))
+                .map(a -> new AdminTestAttempt("coding-" + a.getAttemptKey(), "CODING_TEST",
+                        switch (a.getKind()) {
+                            case LearningCodingAttempt.KIND_WEEKLY -> "Weekly coding test";
+                            case LearningCodingAttempt.KIND_FINAL -> "Final coding test";
+                            default -> "Coding practice"
+                                    + (CodingTopic.named(a.getTopic()) == null ? ""
+                                            : ": " + CodingTopic.named(a.getTopic()).title());
+                        } + (a.getTryNo() == null ? "" : ", try " + a.getTryNo()), "Coding", a.getScore(), a.getTestsPassed(), a.getTestsTotal(), a.getPassed(),
+                        a.getSubmittedAt()))
+                .toList();
     }
 
     private List<AdminTestAttempt> buildReassessments(String email, String jobPrefix) {
