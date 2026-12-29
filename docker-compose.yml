@@ -1,4 +1,5 @@
-version: '3.8'  # Always good to include version
+# Local development only. Put MYSQL_ROOT_PASSWORD=<anything> in a .env file next to this one
+# (git-ignored); the password is not stored here.
 
 services:
   rightpath:
@@ -9,9 +10,11 @@ services:
       SPRING_PROFILES_ACTIVE: default
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/rightpath?createDatabaseIfNotExist=true
       SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: Malli@2790
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
     depends_on:
       - mysql
+    security_opt:
+      - no-new-privileges:true
     networks:
       - restaurant
 
@@ -19,12 +22,14 @@ services:
     image: mysql:8.0
     container_name: mysql
     environment:
-      MYSQL_ROOT_PASSWORD: Malli@2790
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: rightpath
     ports:
       - "3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+    security_opt:
+      - no-new-privileges:true
     networks:
       - restaurant
 

@@ -48,3 +48,6 @@ betterleaks*.json
 
 ### Runtime user uploads (candidate files and videos are personal data) ###
 uploads/
+
+### Local secrets for docker compose ###
+.env
