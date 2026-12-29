@@ -6,3 +6,16 @@ if [ -n "$bad" ]; then
   echo "$bad" >&2
   exit 1
 fi
+
+# Blocks commits whose staged changes contain a secret. Betterleaks v2 has no
+# "git --staged" mode, so the staged diff is scanned through stdin instead.
+# CI scans every pull request too, since a local hook can be skipped.
+if command -v betterleaks >/dev/null 2>&1; then
+  git diff --cached --no-color | betterleaks stdin --redact --no-color || {
+    echo "pre-commit: possible secret in staged changes, or the scan failed." >&2
+    echo "pre-commit: if it is a false positive, add a 'betterleaks:allow' comment on that line." >&2
+    exit 1
+  }
+else
+  echo "pre-commit: betterleaks not installed, secret scan skipped (CI still runs it)." >&2
+fi
