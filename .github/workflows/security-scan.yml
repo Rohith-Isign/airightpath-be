@@ -8,17 +8,22 @@ name: RightPath Backend Security Scan
 on:
   pull_request:
     branches: [staging, main]
+  # main is not listed: Production CD calls this workflow itself (workflow_call)
+  # and deploys only if every job here passes.
   push:
-    branches: [staging, main]
+    branches: [staging]
   schedule:
     - cron: '30 3 * * 1' # Mondays: new CVEs are published after release
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+# github.workflow is the caller's name when Production CD runs this, so its
+# gate never cancels, or is cancelled by, a standalone scan of the same ref.
 concurrency:
-  group: security-scan-${{ github.ref }}
+  group: security-scan-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -81,11 +86,10 @@ jobs:
           echo "${OSV_SHA256}  osv-scanner" | sha256sum -c -
           chmod +x osv-scanner && sudo mv osv-scanner /usr/local/bin/
 
-      # Not blocking yet: the remaining findings are fixed only in Spring 7 /
-      # Spring Boot 4. Remove continue-on-error after that upgrade so new
-      # vulnerabilities fail the build.
+      # Blocking. Known findings that only Spring Boot 4 fixes are listed in
+      # osv-scanner.toml with a reason and an expiry date, so any new
+      # vulnerability, or a listed one past its date, fails the scan.
       - name: Scan pom.xml
-        continue-on-error: true
         run: osv-scanner scan source -r .
 
   code:

@@ -22,8 +22,17 @@ env:
   SSM_DOCUMENT: RightPath-Production-Backend-Deploy
 
 jobs:
+  # Release gate: production deploys only if every security scan passes on
+  # this exact commit (secrets, dependencies, code, Dockerfile, image).
+  security:
+    name: Security scan gate
+    uses: ./.github/workflows/security-scan.yml
+    permissions:
+      contents: read
+
   deploy:
     name: Build and Deploy Backend Production
+    needs: security
     runs-on: ubuntu-latest
 
     steps:
