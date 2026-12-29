@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +34,8 @@ import com.rightpath.dto.learning.CodingTestDtos.AssignRequest;
 import com.rightpath.dto.learning.CodingTestDtos.AssignedTest;
 import com.rightpath.dto.learning.CodingTestDtos.AttemptView;
 import com.rightpath.dto.learning.CodingTestDtos.PaperView;
+import com.rightpath.dto.learning.CodingTestDtos.QuestionReview;
+import com.rightpath.dto.learning.CodingTestDtos.ResultView;
 import com.rightpath.dto.learning.CodingTestDtos.RunRequest;
 import com.rightpath.dto.learning.CodingTestDtos.SubmitRequest;
 import com.rightpath.dto.learning.CodingTestDtos.Summary;
@@ -49,6 +52,7 @@ import com.rightpath.repository.learning.LearningCodingAttemptRepository;
 import com.rightpath.repository.learning.LearningPlanRepository;
 import com.rightpath.repository.learning.LearningTopicRepository;
 import com.rightpath.service.ExamSessionLock;
+import com.rightpath.service.QuestionBankService;
 import com.rightpath.service.impl.CodeExecutionEngine;
 import com.rightpath.service.impl.CodeExecutionEngine.CaseOutcome;
 import com.rightpath.service.impl.CodeExecutionEngine.ExecutionReport;
@@ -60,9 +64,9 @@ import com.rightpath.util.BusinessSchedule;
 /**
  * Proctored coding tests on the learning platform, sat in the L1 coding exam screen.
  *
- * <p>Papers come from the coding question bank: questions earlier L1 papers used for the job, topped up from other
- * jobs when there are too few. Questions the candidate has not seen are picked first, at random. Questions on an L1
- * paper they have been assigned but not yet taken are never used, or practice would show them their real exam.</p>
+ * <p>Practice asks coding questions from the question bank: ones another candidate has already sat first, then the other
+ * saved ones, at random, the job's own first. When none are left, more are added to the bank. A question is never given to the same candidate twice, and one on a paper they have been assigned but not
+ * taken is held back, or practice would show them their real exam. Weekly and final papers are chosen by an admin.</p>
  *
  * <p>Runs are kept out of the L1 submissions table: L1 results read a candidate's latest run by job and question
  * number, so a learning run stored there would replace a real one. Grading runs the code here, against the stored
@@ -77,8 +81,10 @@ public class LearningCodingTestService {
     static final int PASS_PERCENT = 70;
     /** Time allowed past the deadline for the automatic submit to arrive. */
     static final Duration GRACE = Duration.ofMinutes(2);
-    /** Tests a day that may have new questions written for them; after that, seen ones are asked again. */
-    static final int WRITTEN_TESTS_PER_DAY = 5;
+    /** Practice papers a day that may have new questions written by the AI for them. */
+    static final int WRITTEN_PER_DAY = 5;
+    /** How often practice may ask the question bank to read in papers it has not seen yet. */
+    private static final long SYNC_EVERY_MS = 60 * 60 * 1000L;
     static final String LOCK_KIND = "learning-coding";
 
     private final LearningCodingAttemptRepository attempts;
@@ -88,6 +94,8 @@ public class LearningCodingTestService {
     private final LearningPlanRepository plans;
     private final LearningTopicRepository topics;
     private final CodingQuestionSupply supply;
+    private final QuestionBankService bankSync;
+    private final AtomicLong lastSync = new AtomicLong();
     private final LearningEntitlementService entitlements;
     private final CodeExecutionEngine engine;
     private final ExamSessionLock sessionLock;
@@ -98,15 +106,17 @@ public class LearningCodingTestService {
     @Autowired
     public LearningCodingTestService(LearningCodingAttemptRepository attempts, QuestionBankItemRepository bank,
             QuestionBankAssignmentRepository assignments, AssessmentRepository assessments, LearningPlanRepository plans,
-            LearningTopicRepository topics, CodingQuestionSupply supply, LearningEntitlementService entitlements, CodeExecutionEngine engine, ExamSessionLock sessionLock,
+            LearningTopicRepository topics, CodingQuestionSupply supply, QuestionBankService bankSync,
+            LearningEntitlementService entitlements, CodeExecutionEngine engine, ExamSessionLock sessionLock,
             BusinessSchedule schedule, ObjectMapper json) {
-        this(attempts, bank, assignments, assessments, plans, topics, supply, entitlements, engine, sessionLock, schedule, json,
+        this(attempts, bank, assignments, assessments, plans, topics, supply, bankSync, entitlements, engine, sessionLock, schedule, json,
                 new Random());
     }
 
     LearningCodingTestService(LearningCodingAttemptRepository attempts, QuestionBankItemRepository bank,
             QuestionBankAssignmentRepository assignments, AssessmentRepository assessments, LearningPlanRepository plans,
-            LearningTopicRepository topics, CodingQuestionSupply supply, LearningEntitlementService entitlements, CodeExecutionEngine engine, ExamSessionLock sessionLock,
+            LearningTopicRepository topics, CodingQuestionSupply supply, QuestionBankService bankSync,
+            LearningEntitlementService entitlements, CodeExecutionEngine engine, ExamSessionLock sessionLock,
             BusinessSchedule schedule, ObjectMapper json, Random random) {
         this.attempts = attempts;
         this.bank = bank;
@@ -115,6 +125,7 @@ public class LearningCodingTestService {
         this.plans = plans;
         this.topics = topics;
         this.supply = supply;
+        this.bankSync = bankSync;
         this.entitlements = entitlements;
         this.engine = engine;
         this.sessionLock = sessionLock;
@@ -170,10 +181,11 @@ public class LearningCodingTestService {
             }
         }
 
-        List<QuestionBankItem> picked = pickOrSupply(email, job, PRACTICE_QUESTIONS);
+        List<QuestionBankItem> picked = pickOrAdd(email, job, history);
         if (picked.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                    "We could not prepare coding questions just now. Please try again in a minute.");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, practiceDone(history) > 0
+                    ? "You have completed every practice question for now. Please try again tomorrow for new ones."
+                    : "We could not prepare practice questions just now. Please try again in a few minutes.");
         }
         ArrayNode paper = json.createArrayNode();
         for (QuestionBankItem item : picked) {
@@ -232,111 +244,89 @@ public class LearningCodingTestService {
                 && LearningCodingAttempt.STARTED.equals(a.getStatus()) && !missed(a)).findFirst().orElse(null);
     }
 
-    /** A paper from the bank; when it would be short or repeat questions, the bank is topped up first. */
-    private List<QuestionBankItem> pickOrSupply(String email, String job, int count) {
-        Picked picked = pickCounted(email, job, count);
-        if (picked.unseen() >= count) {
-            return picked.items();
+    /** A practice paper; when the bank has too few left for this candidate, more are added to it first. */
+    private List<QuestionBankItem> pickOrAdd(String email, String job, List<LearningCodingAttempt> history) {
+        List<QuestionBankItem> picked = pick(email, job, PRACTICE_QUESTIONS);
+        if (picked.size() == PRACTICE_QUESTIONS) {
+            return picked;
         }
+        syncBank();
         List<String> skills = plans.findByCandidateEmailIgnoreCaseAndJobPrefix(email, job)
                 .map(p -> topics.findByPlanIdOrderByPositionAsc(p.getId()).stream().map(t -> t.getSkillName())
                         .filter(java.util.Objects::nonNull).distinct().toList())
                 .orElse(List.of());
         supply.reuse(email, job, skills);
-        picked = pickCounted(email, job, count);
+        picked = pick(email, job, PRACTICE_QUESTIONS);
 
-        long today = attempts.findByCandidateEmailIgnoreCase(email).stream()
-                .filter(a -> a.getCreatedAt().isAfter(schedule.now().minusDays(1))).count();
-        if (picked.unseen() < count && (picked.items().size() < count || today < WRITTEN_TESTS_PER_DAY)) {
+        LocalDateTime dayAgo = schedule.now().minusDays(1);
+        long today = history.stream().filter(a -> LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind())
+                && a.getCreatedAt().isAfter(dayAgo)).count();
+        if (picked.size() < PRACTICE_QUESTIONS && today < WRITTEN_PER_DAY) {
             List<String> titles = bank.findByAssessmentType(AssessmentType.CODING).stream()
                     .filter(i -> job.equalsIgnoreCase(i.getJobPrefix()))
                     .map(i -> parse(i.getContent()).path("title").asText("")).filter(t -> !t.isBlank()).toList();
-            supply.write(job, skills, count - picked.unseen(), titles);
-            picked = pickCounted(email, job, count);
+            supply.write(job, skills, PRACTICE_QUESTIONS - picked.size(), titles);
+            picked = pick(email, job, PRACTICE_QUESTIONS);
         }
-        return picked.items();
-    }
-
-    /** {@code unseen}: how many of the items the candidate has never been asked. */
-    private record Picked(List<QuestionBankItem> items, int unseen) {
+        return picked;
     }
 
     List<QuestionBankItem> pick(String email, String job, int count) {
-        return pickCounted(email, job, count).items();
+        List<QuestionBankItem> left = unpractised(email, job);
+        return left.subList(0, Math.min(count, left.size()));
     }
 
-    /** Unseen questions first, then the least recently seen; real papers' before supplied ones, the job's own before other jobs'. */
-    private Picked pickCounted(String email, String job, int count) {
-        Map<Long, LocalDateTime> seenAt = new HashMap<>();
+    /** Brings papers from storage into the bank, in the background, when practice has run dry. */
+    private void syncBank() {
+        long now = System.currentTimeMillis();
+        long last = lastSync.get();
+        if (now - last > SYNC_EVERY_MS && lastSync.compareAndSet(last, now)) {
+            bankSync.startSync("learning-coding-practice");
+        }
+    }
+
+    /** Saved questions never given to this candidate: ones others have sat first, then own job first, shuffled. */
+    private List<QuestionBankItem> unpractised(String email, String job) {
+        Set<Long> given = new HashSet<>();
         // Assigned papers carry no bank ids, so their questions are matched by wording.
-        Map<String, LocalDateTime> assignedAt = new HashMap<>();
-        Set<String> assignedPending = new HashSet<>();
+        Set<String> givenWordings = new HashSet<>();
         for (LearningCodingAttempt a : attempts.findByCandidateEmailIgnoreCase(email)) {
+            given.addAll(readIds(a.getBankIdsJson()));
             if (a.getAssignedBy() != null) {
-                for (JsonNode q : parse(a.getQuestionsJson())) {
-                    assignedAt.merge(wording(q), a.getCreatedAt(), LearningCodingTestService::later);
-                    if (LearningCodingAttempt.STARTED.equals(a.getStatus())) {
-                        assignedPending.add(wording(q));
-                    }
-                }
-            }
-            readIds(a.getBankIdsJson()).forEach(id -> seenAt.merge(id, a.getCreatedAt(), LearningCodingTestService::later));
-        }
-        Set<Long> pending = new HashSet<>();
-        for (QuestionBankAssignment given : assignments.findByCandidateEmailIgnoreCase(email)) {
-            boolean taken = assessments.findById(given.getAssessmentId()).map(x -> x.isExamAttended()).orElse(true);
-            if (taken) {
-                LocalDateTime at = given.getAssignedAt() == null ? LocalDateTime.MIN : given.getAssignedAt();
-                seenAt.merge(given.getItemId(), at, LearningCodingTestService::later);
-            } else {
-                pending.add(given.getItemId());
+                parse(a.getQuestionsJson()).forEach(q -> givenWordings.add(wording(q)));
             }
         }
+        assignments.findByCandidateEmailIgnoreCase(email).forEach(x -> given.add(x.getItemId()));
 
         List<QuestionBankItem> all = new ArrayList<>(bank.findByAssessmentType(AssessmentType.CODING));
-        if (!assignedAt.isEmpty()) {
-            for (QuestionBankItem i : all) {
-                String wording = wording(parse(i.getContent()));
-                if (assignedPending.contains(wording)) {
-                    pending.add(i.getId());
-                }
-                if (assignedAt.containsKey(wording)) {
-                    seenAt.merge(i.getId(), assignedAt.get(wording), LearningCodingTestService::later);
-                }
-            }
-        }
-        // The same question can be kept under two jobs: hide both copies of a pending one, and use only one otherwise.
+        // The same question can be kept under two jobs, so what was given is matched by its fingerprint.
         Set<String> used = new HashSet<>();
-        all.stream().filter(i -> pending.contains(i.getId())).forEach(i -> used.add(i.getContentHash()));
+        all.stream().filter(i -> given.contains(i.getId())).forEach(i -> used.add(i.getContentHash()));
 
+        Set<Long> takenByOthers = assignments.findItemIdsTakenByOthers(email);
         Collections.shuffle(all, random);
-        all.sort(Comparator
-                .comparing((QuestionBankItem i) -> seenAt.containsKey(i.getId()))
-                .thenComparing(i -> CodingQuestionSupply.ACTOR.equals(i.getCreatedBy()))
-                .thenComparing(i -> !job.equalsIgnoreCase(i.getJobPrefix()))
-                .thenComparing(i -> seenAt.getOrDefault(i.getId(), LocalDateTime.MIN)));
-
-        List<QuestionBankItem> picked = new ArrayList<>();
+        all.sort(Comparator.comparing((QuestionBankItem i) -> !takenByOthers.contains(i.getId()))
+                .thenComparing(i -> !job.equalsIgnoreCase(i.getJobPrefix())));
+        List<QuestionBankItem> left = new ArrayList<>();
         for (QuestionBankItem i : all) {
-            if (picked.size() == count) {
-                break;
-            }
             JsonNode question = parse(i.getContent());
-            if (question instanceof ObjectNode && !cases(question).isEmpty() && used.add(i.getContentHash())) {
-                picked.add(i);
+            if (question instanceof ObjectNode && !cases(question).isEmpty()
+                    && !givenWordings.contains(wording(question)) && used.add(i.getContentHash())) {
+                left.add(i);
             }
         }
-        return new Picked(picked, (int) picked.stream().filter(i -> !seenAt.containsKey(i.getId())).count());
+        return left;
+    }
+
+    private int practiceDone(List<LearningCodingAttempt> history) {
+        return done(history, LearningCodingAttempt.KIND_PRACTICE).stream()
+                .mapToInt(a -> parse(a.getQuestionsJson()).size()).sum();
     }
 
     /** What makes two questions the same: title and problem text, as in the question bank. */
     private static String wording(JsonNode q) {
         String title = q.path("title").asText(q.path("question").asText(""));
         return (title + "|" + q.path("description").asText("")).toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
-    }
-
-    private static LocalDateTime later(LocalDateTime a, LocalDateTime b) {
-        return a.isAfter(b) ? a : b;
     }
 
     // ── During the test ───────────────────────────────────────────────────
@@ -491,13 +481,18 @@ public class LearningCodingTestService {
         List<LearningCodingAttempt> history = history(email, job);
         List<LearningCodingAttempt> practice = done(history, LearningCodingAttempt.KIND_PRACTICE);
         List<LearningCodingAttempt> weekly = done(history, LearningCodingAttempt.KIND_WEEKLY);
+        int left = unpractised(email, job).size();
+        if (left == 0) {
+            syncBank();
+        }
         return new Summary(job, PASS_PERCENT,
                 practice.isEmpty() ? null : view(practice.get(0)),
                 weekly.isEmpty() ? null : view(weekly.get(0)),
                 done(history, LearningCodingAttempt.KIND_FINAL).stream()
                         .max(Comparator.comparingInt(LearningCodingAttempt::getScore)).map(this::view).orElse(null),
+                viewOrNull(open(history, LearningCodingAttempt.KIND_PRACTICE)),
                 viewOrNull(open(history, LearningCodingAttempt.KIND_WEEKLY)),
-                viewOrNull(open(history, LearningCodingAttempt.KIND_FINAL)));
+                viewOrNull(open(history, LearningCodingAttempt.KIND_FINAL)), left, practiceDone(history));
     }
 
     private static List<LearningCodingAttempt> done(List<LearningCodingAttempt> history, String kind) {
@@ -509,13 +504,55 @@ public class LearningCodingTestService {
         return a == null ? null : view(a);
     }
 
+    // ── Results ───────────────────────────────────────────────────────────
+
+    /** Every coding test the candidate has finished, on every job, newest first. */
+    public List<AttemptView> results(String email) {
+        entitlements.require(email, LearningTier.LEARN);
+        List<LearningCodingAttempt> rows = attempts.findByCandidateEmailIgnoreCase(email);
+        closeExpired(rows);
+        return rows.stream().filter(a -> LearningCodingAttempt.SUBMITTED.equals(a.getStatus()))
+                .sorted(Comparator.comparing(LearningCodingAttempt::getSubmittedAt).reversed()).map(this::view).toList();
+    }
+
+    /** One finished test of the candidate's own: questions, the code they wrote, and the marks. */
+    public ResultView result(String email, String key) {
+        return resultView(own(email, key));
+    }
+
+    /** The same for an admin. The controller checks the permission. */
+    public ResultView resultForAdmin(String key) {
+        return resultView(attempts.findByAttemptKey(key)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Test not found.")));
+    }
+
+    private ResultView resultView(LearningCodingAttempt a) {
+        if (!LearningCodingAttempt.SUBMITTED.equals(a.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This test has not been submitted yet.");
+        }
+        Map<Integer, JsonNode> marked = new HashMap<>();
+        parse(a.getResultsJson()).forEach(r -> marked.put(r.path("questionId").asInt(), r));
+        List<QuestionReview> questions = new ArrayList<>();
+        for (JsonNode q : parse(a.getQuestionsJson())) {
+            int id = q.path("id").asInt();
+            JsonNode r = marked.getOrDefault(id, json.createObjectNode());
+            String problem = text(q.path("question"));
+            String detail = text(q.path("description"));
+            questions.add(new QuestionReview(id, text(q.path("title")),
+                    problem.isBlank() ? detail : detail.isBlank() ? problem : problem + "\n\n" + detail,
+                    text(q.path("Difficulty")), r.path("language").asText(null), r.path("code").asText(null),
+                    r.path("testsPassed").asInt(), r.path("testsTotal").asInt()));
+        }
+        return new ResultView(view(a), a.getWarnings(), a.getEndReason(), questions);
+    }
+
     // ── Admin: assigning weekly and final tests ───────────────────────────
     // The controller checks the admin permission; these take the candidate's email.
 
-    /** Weekly and final tests assigned to a candidate, newest first, with their results. */
+    /** Assigned tests, and the practice the candidate has opened, newest first, with their results. */
     public List<AssignedTest> assigned(String candidateEmail) {
         List<LearningCodingAttempt> rows = attempts.findByCandidateEmailIgnoreCase(candidateEmail).stream()
-                .filter(a -> a.getAssignedBy() != null)
+                .filter(a -> a.getAssignedBy() != null || a.getStartedAt() != null)
                 .sorted(Comparator.comparing(LearningCodingAttempt::getCreatedAt).reversed()).toList();
         closeExpired(rows);
         return rows.stream().map(this::assignedView).toList();

@@ -43,6 +43,7 @@ import com.rightpath.repository.learning.LearningCodingAttemptRepository;
 import com.rightpath.repository.learning.LearningPlanRepository;
 import com.rightpath.repository.learning.LearningTopicRepository;
 import com.rightpath.service.ExamSessionLock;
+import com.rightpath.service.QuestionBankService;
 import com.rightpath.service.impl.CodeExecutionEngine;
 import com.rightpath.service.impl.CodeExecutionEngine.CaseOutcome;
 import com.rightpath.service.impl.CodeExecutionEngine.ExecutionReport;
@@ -63,6 +64,7 @@ class LearningCodingTestServiceTest {
     private final AssessmentRepository assessments = mock(AssessmentRepository.class);
     private final LearningPlanRepository plans = mock(LearningPlanRepository.class);
     private final CodingQuestionSupply supply = mock(CodingQuestionSupply.class);
+    private final QuestionBankService bankSync = mock(QuestionBankService.class);
     private final CodeExecutionEngine engine = mock(CodeExecutionEngine.class);
     private final BusinessSchedule schedule = mock(BusinessSchedule.class);
     private final List<LearningCodingAttempt> saved = new ArrayList<>();
@@ -71,7 +73,7 @@ class LearningCodingTestServiceTest {
     @BeforeEach
     void setUp() {
         service = new LearningCodingTestService(attempts, bank, assignments, assessments, plans,
-                mock(LearningTopicRepository.class), supply, mock(LearningEntitlementService.class), engine, mock(ExamSessionLock.class), schedule,
+                mock(LearningTopicRepository.class), supply, bankSync, mock(LearningEntitlementService.class), engine, mock(ExamSessionLock.class), schedule,
                 new ObjectMapper(), new Random(7));
         LearningPlan plan = new LearningPlan();
         plan.setJobPrefix("JOB");
@@ -93,6 +95,11 @@ class LearningCodingTestServiceTest {
 
     private void bankHas(QuestionBankItem... items) {
         when(bank.findByAssessmentType(AssessmentType.CODING)).thenReturn(List.of(items));
+        Set<Long> taken = new HashSet<>();
+        for (QuestionBankItem i : items) {
+            taken.add(i.getId());
+        }
+        when(assignments.findItemIdsTakenByOthers(ME)).thenReturn(taken);
     }
 
     private Set<Long> ids(int count) {
@@ -147,23 +154,41 @@ class LearningCodingTestServiceTest {
     }
 
     @Test
-    void anEmptyBankIsFilledInsteadOfRefusingTheTest() {
+    void questionsOthersHaveTakenComeBeforeUnusedOnes() {
+        bankHas(item(1, "JOB"), item(2, "OTHER"), item(3, "JOB"));
+        when(assignments.findItemIdsTakenByOthers(ME)).thenReturn(Set.of(2L));
+        assertEquals(Set.of(2L), ids(1));
+        assertEquals(3, ids(3).size());
+    }
+
+    @Test
+    void anEmptyBankIsFilledSoPracticeCanStart() {
         List<QuestionBankItem> stored = new ArrayList<>();
         when(bank.findByAssessmentType(AssessmentType.CODING)).thenAnswer(i -> List.copyOf(stored));
-        when(supply.write(eq("JOB"), any(), eq(2), any())).thenAnswer(i -> {
-            stored.add(item(1, "JOB"));
-            stored.add(item(2, "JOB"));
-            return 2;
-        });
+        org.mockito.Mockito.doAnswer(i -> stored.addAll(List.of(item(1, "JOB"), item(2, "JOB"))))
+                .when(supply).write(eq("JOB"), any(), eq(2), any());
         assertEquals(2, service.start(ME, "JOB", "PRACTICE").questionCount());
     }
 
     @Test
-    void nothingIsWrittenWhileTheBankHasUnseenQuestions() {
+    void theAiIsNotUsedWhileSavedQuestionsAreLeft() {
         bankHas(item(1, "JOB"), item(2, "OTHER"));
         service.start(ME, "JOB", "PRACTICE");
-        verify(supply, never()).reuse(any(), any(), any());
-        verify(supply, never()).write(any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
+        org.mockito.Mockito.verifyNoInteractions(supply);
+    }
+
+    @Test
+    void practiceEndsInsteadOfRepeating() {
+        bankHas(item(1, "JOB"), item(2, "JOB"));
+        LearningCodingAttempt a = attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.SUBMITTED, NOW);
+        a.setScore(100);
+        saved.add(a);
+        var refused = assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "PRACTICE"));
+        assertTrue(refused.getReason().contains("completed every practice question"));
+        var summary = service.summary(ME, "JOB");
+        assertEquals(0, summary.practiceLeft());
+        assertEquals(2, summary.practiceDone());
+        verify(bankSync).startSync(anyString());
     }
 
     @Test
@@ -256,6 +281,23 @@ class LearningCodingTestServiceTest {
         assertEquals(2, result.testsPassed());
         assertEquals(4, result.testsTotal());
         assertFalse(result.passed());
+    }
+
+    @Test
+    void theResultShowsTheCodeWrittenAndTheMarks() {
+        saved.add(attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED, NOW.minusMinutes(5)));
+        assertThrows(ResponseStatusException.class, () -> service.result(ME, "k"));
+        assertTrue(service.results(ME).isEmpty());
+        runnerPasses(1);
+        service.submit(ME, "k", new SubmitRequest(List.of(new Answer(1, "java", "my code")), null, 3));
+
+        assertEquals(1, service.results(ME).size());
+        var result = service.result(ME, "k");
+        assertEquals(3, result.warnings());
+        assertEquals("my code", result.questions().get(0).code());
+        assertEquals(1, result.questions().get(0).testsPassed());
+        assertEquals(null, result.questions().get(1).code());
+        assertThrows(ResponseStatusException.class, () -> service.result("other@example.com", "k"));
     }
 
     @Test

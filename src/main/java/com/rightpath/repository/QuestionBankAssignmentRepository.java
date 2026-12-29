@@ -35,4 +35,9 @@ public interface QuestionBankAssignmentRepository extends JpaRepository<Question
 	}
 
 	List<QuestionBankAssignment> findByCandidateEmailIgnoreCase(String candidateEmail);
+
+	/** Questions another candidate has already sat in a finished exam. */
+	@Query("SELECT DISTINCT a.itemId FROM QuestionBankAssignment a, Assessment s WHERE s.id = a.assessmentId "
+			+ "AND s.examAttended = true AND LOWER(a.candidateEmail) <> LOWER(:email)")
+	Set<Long> findItemIdsTakenByOthers(@org.springframework.data.repository.query.Param("email") String email);
 }

@@ -45,9 +45,19 @@ public final class CodingTestDtos {
     public record SubmitRequest(List<Answer> answers, String endReason, Integer warnings) {
     }
 
-    /** What the roadmap cards show for one job. {@code open...}: assigned and still to be taken, or in progress. */
+    /** What the roadmap cards show for one job. {@code open...}: assigned and still to be taken, or in progress.
+     * {@code practiceLeft} and {@code practiceDone} count questions. */
     public record Summary(String jobPrefix, int passMark, AttemptView lastPractice, AttemptView lastWeekly,
-            AttemptView bestFinal, AttemptView openWeekly, AttemptView openFinal) {
+            AttemptView bestFinal, AttemptView openPractice, AttemptView openWeekly, AttemptView openFinal,
+            int practiceLeft, int practiceDone) {
+    }
+
+    /** One question of a finished test, with the code the candidate wrote. {@code code} is null when left unanswered. */
+    public record QuestionReview(int questionId, String title, String description, String difficulty, String language,
+            String code, int testsPassed, int testsTotal) {
+    }
+
+    public record ResultView(AttemptView test, Integer warnings, String endReason, List<QuestionReview> questions) {
     }
 
     // ── Admin: Manage Access ──────────────────────────────────────────────

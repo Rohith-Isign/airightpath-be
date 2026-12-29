@@ -5,7 +5,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ThreadLocalRandom;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,7 +17,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rightpath.entity.learning.PracticeItem;
 import com.rightpath.enums.AssessmentType;
 import com.rightpath.repository.learning.PracticeItemRepository;
-import com.rightpath.service.QuestionBankService;
 import com.rightpath.service.QuestionBankTracker;
 import com.rightpath.service.learning.LearningAi;
 import com.rightpath.service.learning.practice.PracticeCatalog.Subject;
@@ -27,46 +26,40 @@ import com.rightpath.service.learning.practice.PracticeGenerator.CodingContent;
 import com.rightpath.service.learning.practice.PracticeGenerator.Draft;
 
 /**
- * Adds coding questions to the question bank when a learning coding test finds too few.
+ * Adds coding questions to the question bank when a candidate has practised everything in it, or it is empty.
  *
- * <p>The bank only fills when papers are generated, assigned or synced, so on a new system, or for a candidate who
- * has seen everything in it, a test had nothing to ask. In order: start the bank's own sync, which brings in earlier
- * L1 papers for next time; reuse problems the practice hub has already checked; write new ones for the job's skills,
- * whose solutions are run before they are kept.</p>
+ * <p>First, problems the practice hub already wrote for other candidates, which cost nothing. Then new ones for the
+ * job's skills; each new problem's solution is run before it is kept. Both stay in the bank, so the next candidate
+ * uses them without another AI call.</p>
  */
 @Service
 public class CodingQuestionSupply {
 
     private static final Logger log = LoggerFactory.getLogger(CodingQuestionSupply.class);
 
-    /** Marks questions added here, so tests can prefer ones from real papers. */
-    public static final String ACTOR = "learning-coding-test";
+    /** Who the bank says added these questions. */
+    static final String ACTOR = "learning-coding-practice";
 
     private static final int REUSE_LIMIT = 20;
     private static final int MAX_AI_CALLS = 2;
-    private static final long SYNC_EVERY_MS = 6 * 60 * 60 * 1000L;
 
     private final PracticeItemRepository items;
     private final PracticeGenerator generator;
     private final QuestionBankTracker tracker;
-    private final QuestionBankService bank;
     private final LearningAi ai;
     private final ObjectMapper json;
-    private final AtomicLong lastSync = new AtomicLong();
 
     public CodingQuestionSupply(PracticeItemRepository items, PracticeGenerator generator, QuestionBankTracker tracker,
-            QuestionBankService bank, LearningAi ai, ObjectMapper json) {
+            LearningAi ai, ObjectMapper json) {
         this.items = items;
         this.generator = generator;
         this.tracker = tracker;
-        this.bank = bank;
         this.ai = ai;
         this.json = json;
     }
 
-    /** Problems the practice hub wrote for other candidates. Free, so always tried first. */
-    public int reuse(String email, String job, List<String> skills) {
-        syncBank();
+    /** Problems the practice hub wrote for other candidates. */
+    public void reuse(String email, String job, List<String> skills) {
         ArrayNode paper = json.createArrayNode();
         for (Subject s : subjects(skills)) {
             List<PracticeItem> found = new ArrayList<>(
@@ -78,16 +71,15 @@ public class CodingQuestionSupply {
                 if (paper.size() >= REUSE_LIMIT) {
                     break;
                 }
-                paper.add(question(i.getTitle(), i.getDifficulty(),
-                        ai.fromJson(i.getContentJson(), CodingContent.class),
+                paper.add(question(i.getTitle(), i.getDifficulty(), ai.fromJson(i.getContentJson(), CodingContent.class),
                         ai.fromJson(i.getAnswerJson(), CodingAnswer.class)));
             }
         }
-        return keep(job, paper);
+        keep(job, paper);
     }
 
-    /** Writes new problems until there are {@code needed}, or the calls run out. Takes up to a few minutes. */
-    public int write(String job, List<String> skills, int needed, List<String> knownTitles) {
+    /** Writes new problems until there are {@code needed}, or the calls run out. Can take a few minutes. */
+    public void write(String job, List<String> skills, int needed, List<String> knownTitles) {
         List<Subject> subjects = new ArrayList<>(subjects(skills));
         Collections.shuffle(subjects);
         int added = 0;
@@ -95,7 +87,7 @@ public class CodingQuestionSupply {
             Subject s = subjects.get(call % subjects.size());
             List<Topic> topics = s.topics().stream().filter(t -> !PracticeGenerator.THEORY_ONLY.contains(t.key()))
                     .toList();
-            Topic topic = topics.get((int) (Math.random() * topics.size()));
+            Topic topic = topics.get(ThreadLocalRandom.current().nextInt(topics.size()));
             try {
                 ArrayNode paper = json.createArrayNode();
                 for (Draft d : generator.generate(s, topic, 1, knownTitles)) {
@@ -110,19 +102,10 @@ public class CodingQuestionSupply {
                         e.getMessage());
             }
         }
-        return added;
     }
 
     private int keep(String job, ArrayNode paper) {
         return paper.isEmpty() ? 0 : tracker.recordGenerated(job, AssessmentType.CODING, paper.toString(), ACTOR);
-    }
-
-    private void syncBank() {
-        long now = System.currentTimeMillis();
-        long last = lastSync.get();
-        if (now - last > SYNC_EVERY_MS && lastSync.compareAndSet(last, now)) {
-            bank.startSync(ACTOR);
-        }
     }
 
     /** The job's programming subjects, or problem solving when it lists none. */
@@ -135,14 +118,13 @@ public class CodingQuestionSupply {
             }
         }
         if (out.isEmpty()) {
-            out.add(PracticeCatalog.subject("dsa").filter(Subject::hasCoding).orElseGet(
-                    () -> PracticeCatalog.SUBJECTS.stream().filter(Subject::hasCoding).findFirst().orElseThrow()));
+            out.add(PracticeCatalog.subject("dsa").orElseThrow());
         }
         return out;
     }
 
     /** A practice problem in the shape of an L1 coding question. */
-    ObjectNode question(String title, String difficulty, CodingContent c, CodingAnswer a) {
+    private ObjectNode question(String title, String difficulty, CodingContent c, CodingAnswer a) {
         StringBuilder text = new StringBuilder(c.statement());
         section(text, "Input format", c.inputFormat());
         section(text, "Output format", c.outputFormat());
