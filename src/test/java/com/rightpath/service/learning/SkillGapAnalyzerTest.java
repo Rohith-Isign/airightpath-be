@@ -230,4 +230,13 @@ class SkillGapAnalyzerTest {
 
         assertTrue(analyzer.analyze(EMAIL, JOB, EnumSet.of(ResultLevel.L1)).roundScores().isEmpty());
     }
+
+    @Test
+    void savedRoadmapsShowTheCurrentWordingForSkillsNoInterviewScored() {
+        String old = "No question in the L2 technical interview tested this, so there is no score for it — it is a gap in coverage, not a low mark.";
+        assertEquals(SkillGapAnalyzer.TO_IMPROVE, SkillGapAnalyzer.currentWording(old));
+        assertEquals("Q2: weak. " + SkillGapAnalyzer.TO_IMPROVE, SkillGapAnalyzer.currentWording("Q2: weak. " + old));
+        assertEquals("Q2: did not explain joins", SkillGapAnalyzer.currentWording("Q2: did not explain joins"));
+        assertEquals(null, SkillGapAnalyzer.currentWording(null));
+    }
 }

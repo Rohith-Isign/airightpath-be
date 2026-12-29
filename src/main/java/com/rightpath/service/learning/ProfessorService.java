@@ -283,11 +283,23 @@ public class ProfessorService {
     @Transactional(readOnly = true)
     public List<ProfessorSessionView> history(String email) {
         entitlements.require(email, LearningTier.GROW);
+        return historyForAdmin(email);
+    }
+
+    /** The same without the plan check: the admin controller checks its own permission. */
+    @Transactional(readOnly = true)
+    public List<ProfessorSessionView> historyForAdmin(String email) {
         return sessionRepository.findByCandidateEmailIgnoreCaseOrderByStartedAtDesc(email).stream()
                 .map(s -> new ProfessorSessionView(s.getSessionKey(), s.getTopicKey(), s.getTopicTitle(),
                         s.getSkillName(), s.getStatus(), List.of(), s.getMasteryScore(), s.getSummary(),
                         s.getStartedAt(), s.getEndedAt()))
                 .toList();
+    }
+
+    /** One session with its questions and answers, for the admin's candidate profile. */
+    @Transactional(readOnly = true)
+    public ProfessorSessionView getForAdmin(String email, String sessionId) {
+        return toView(ownSession(email, sessionId));
     }
 
     @Transactional(readOnly = true)

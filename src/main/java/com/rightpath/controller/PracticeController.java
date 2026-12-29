@@ -24,6 +24,7 @@ import com.rightpath.dto.learning.PracticeDtos.PlaygroundRequest;
 import com.rightpath.dto.learning.PracticeDtos.PlaygroundResult;
 import com.rightpath.dto.learning.PracticeDtos.McqAnswerRequest;
 import com.rightpath.dto.learning.PracticeDtos.McqAnswerResult;
+import com.rightpath.dto.learning.PracticeDtos.MistakeView;
 import com.rightpath.dto.learning.PracticeDtos.SubjectView;
 import com.rightpath.dto.learning.PracticeDtos.TopicRow;
 import com.rightpath.service.learning.practice.PracticeService;
@@ -84,6 +85,12 @@ public class PracticeController {
     @PostMapping("/playground")
     public PlaygroundResult playground(@Valid @RequestBody PlaygroundRequest request, Authentication auth) {
         return practice.playground(auth.getName(), request);
+    }
+
+    /** Every MCQ answered wrong, to revise. */
+    @GetMapping("/mistakes")
+    public List<MistakeView> mistakes(Authentication auth) {
+        return practice.mistakes(auth.getName());
     }
 
     @GetMapping("/items/{itemId}")

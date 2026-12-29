@@ -1,5 +1,7 @@
 package com.rightpath.repository.learning;
 
+import org.springframework.data.jpa.repository.Query;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -17,4 +19,15 @@ public interface LearningUpdateRepository extends JpaRepository<LearningUpdate, 
 
     List<LearningUpdate> findByCandidateEmailIgnoreCaseAndJobPrefixOrderByPeriodDateDescCreatedAtDesc(
             String candidateEmail, String jobPrefix);
+
+    interface LastTime {
+        String getCandidateEmail();
+
+        LocalDateTime getLastAt();
+    }
+
+    /** Admin only: when each candidate last wrote a learning update. */
+    @Query("select u.candidateEmail as candidateEmail, max(u.createdAt) as lastAt from LearningUpdate u "
+            + "group by u.candidateEmail")
+    List<LastTime> findLastTimes();
 }

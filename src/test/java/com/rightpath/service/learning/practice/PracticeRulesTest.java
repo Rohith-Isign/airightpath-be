@@ -78,10 +78,28 @@ class PracticeRulesTest {
 
     @Test
     void topicMasteredOnlyWhenEveryQuestionSolved() {
+        // dsa-dp: half right, under the 70% bar; dsa-arrays: all right.
         List<PracticeItem> items = List.of(item("dsa", "dsa-dp", PracticeItem.MCQ, PracticeItem.SOLVED),
                 item("dsa", "dsa-dp", PracticeItem.MCQ, PracticeItem.ATTEMPTED),
                 item("dsa", "dsa-arrays", PracticeItem.MCQ, PracticeItem.SOLVED));
         assertThat(PracticeProgress.topicsMastered(items)).isEqualTo(1);
+    }
+
+    @Test
+    void oneWrongMcqNoLongerBlocksMasteryWhenSeventyPercentAreRight() {
+        List<PracticeItem> topic = new java.util.ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            topic.add(item("apt", "apt-ratio", PracticeItem.MCQ, PracticeItem.SOLVED));
+        }
+        topic.add(item("apt", "apt-ratio", PracticeItem.MCQ, PracticeItem.ATTEMPTED));
+        assertThat(PracticeProgress.isMastered(topic)).isTrue();
+    }
+
+    @Test
+    void anUnansweredQuestionKeepsTheTopicOpen() {
+        List<PracticeItem> topic = List.of(item("apt", "apt-ratio", PracticeItem.MCQ, PracticeItem.SOLVED),
+                item("apt", "apt-ratio", PracticeItem.MCQ, PracticeItem.NOT_STARTED));
+        assertThat(PracticeProgress.isMastered(topic)).isFalse();
     }
 
     // ── Generation quality ────────────────────────────────────────────────

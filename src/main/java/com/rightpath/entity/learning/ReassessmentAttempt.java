@@ -58,6 +58,10 @@ public class ReassessmentAttempt {
     @Column(columnDefinition = "LONGTEXT")
     private String resultJson;
 
+    /** Question id to the option chosen. Null on attempts submitted before answers were kept. */
+    @Column(columnDefinition = "TEXT")
+    private String answersJson;
+
     private Integer baselineScore;
     private Integer score;
 
