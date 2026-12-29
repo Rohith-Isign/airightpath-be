@@ -56,7 +56,8 @@ public class LearningAdminController {
     private final LearningOverviewService overview;
 
     public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
-            CareerService career, LearningTrackingService tracking, LearningUpdateService updates) {
+            CareerService career, LearningTrackingService tracking, LearningUpdateService updates,
+            LearningOverviewService overview) {
         this.access = access;
         this.entitlements = entitlements;
         this.career = career;
