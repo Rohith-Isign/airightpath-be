@@ -681,11 +681,7 @@ public class LearningCodingTestService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Practice does not need to be assigned.");
         }
         String job = req.jobPrefix().trim();
-        if (open(history(candidateEmail, job), kind) != null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "This candidate already has an open test of this type for " + job
-                            + ". Remove it first, or wait until it is submitted.");
-        }
+        LearningCodingAttempt unopenedRetake = requireNoneOpen(candidateEmail, job, kind);
         if (req.dueAt() != null && (!req.dueAt().isAfter(schedule.now())
                 || req.opensAt() != null && !req.dueAt().isAfter(req.opensAt()))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -720,7 +716,57 @@ public class LearningCodingTestService {
         a.setQuestionsJson(paper.toString());
         a.setDurationMinutes(paper.size() * req.minutesPerQuestion());
         a.setCreatedAt(schedule.now());
-        return assignedView(attempts.save(a));
+        return assignedView(replace(unopenedRetake, a));
+    }
+
+    /**
+     * The same questions as a new test: empty code, no window, and its own result. For a weekly or final test that was
+     * submitted or missed.
+     */
+    public AssignedTest reassign(String key, String admin) {
+        LearningCodingAttempt old = attempts.findByAttemptKey(key).filter(x -> x.getAssignedBy() != null)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Test not found."));
+        LearningCodingAttempt unopenedRetake = requireNoneOpen(old.getCandidateEmail(), old.getJobPrefix(),
+                old.getKind());
+        LearningCodingAttempt a = new LearningCodingAttempt();
+        a.setAttemptKey(UUID.randomUUID().toString());
+        a.setCandidateEmail(old.getCandidateEmail());
+        a.setJobPrefix(old.getJobPrefix());
+        a.setKind(old.getKind());
+        a.setAssignedBy(admin);
+        a.setQuestionsJson(old.getQuestionsJson());
+        a.setBankIdsJson(old.getBankIdsJson());
+        a.setDurationMinutes(old.getDurationMinutes());
+        a.setCreatedAt(schedule.now());
+        return assignedView(replace(unopenedRetake, a));
+    }
+
+    /**
+     * One open test of a kind at a time. A retake the candidate asked for but has not opened does not block the admin:
+     * it is returned, for the new test to take its place. Null when there is none.
+     */
+    private LearningCodingAttempt requireNoneOpen(String candidateEmail, String job, String kind) {
+        LearningCodingAttempt open = open(history(candidateEmail, job), kind);
+        if (open != null && (open.getRetryOf() == null || open.getStartedAt() != null)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This candidate already has an open test of this type for " + job
+                            + ". Remove it first, or wait until it is submitted.");
+        }
+        return open;
+    }
+
+    private LearningCodingAttempt replace(LearningCodingAttempt unopenedRetake, LearningCodingAttempt next) {
+        LearningCodingAttempt saved = attempts.save(next);
+        if (unopenedRetake != null) {
+            attempts.delete(unopenedRetake);
+        }
+        return saved;
+    }
+
+    /** Who a test belongs to, for the email. */
+    public String candidateOf(String key) {
+        return attempts.findByAttemptKey(key).map(LearningCodingAttempt::getCandidateEmail)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Test not found."));
     }
 
     /** Takes back a test the candidate has not opened. One that was opened is a record and stays. */

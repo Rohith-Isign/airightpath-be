@@ -21,9 +21,11 @@ public final class LearningRecordDtos {
     /**
      * @param answersKept false when only the score was saved, so {@code selectedIndex} is unknown rather than blank
      * @param coding      the coding part of a final test
+     * @param warnings    proctoring warnings; null when the test was not proctored
+     * @param endReason   why a proctored test ended itself; null when the candidate submitted it
      */
     public record AnswerSheetView(AnswerSheet sheet, boolean answersKept, List<AnsweredQuestion> questions,
-            List<CodingPart> coding) {
+            List<CodingPart> coding, Integer warnings, String endReason) {
     }
 
     /** {@code selectedIndex} is null when the question was left blank. */

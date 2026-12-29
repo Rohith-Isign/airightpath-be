@@ -93,6 +93,12 @@ public class LearningTopicTest {
     private int totalQuestions;
     private Boolean passed;
 
+    /** Proctored tests only: warnings the exam screen counted. Null when the test was not proctored. */
+    private Integer warnings;
+    /** Proctored tests only: why the exam ended itself; null when the candidate submitted. */
+    @Column(name = "end_reason", length = 300)
+    private String endReason;
+
     private LocalDateTime createdAt;
     private LocalDateTime submittedAt;
 }

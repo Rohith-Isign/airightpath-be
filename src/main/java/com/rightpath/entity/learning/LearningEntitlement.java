@@ -73,6 +73,9 @@ public class LearningEntitlement {
     @Column(length = 191)
     private String updatedBy;
 
+    /** When the candidate last opened the bell; learning news up to then is read. */
+    private LocalDateTime alertsSeenAt;
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

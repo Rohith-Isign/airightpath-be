@@ -59,6 +59,13 @@ public class LearningCodingTestAdminController {
         return new AssignResult(assigned, tell(candidateEmail, assigned));
     }
 
+    /** A finished or missed test, given to the candidate again with the same questions. */
+    @PostMapping("/{id}/assign-again")
+    public AssignResult reassign(@PathVariable String id, Authentication auth) {
+        AssignedTest assigned = tests.reassign(id, auth.getName());
+        return new AssignResult(assigned, tell(tests.candidateOf(assigned.test().id()), assigned));
+    }
+
     /** One finished test: questions, the candidate's code and the marks. */
     @GetMapping("/{id}/result")
     public ResultView result(@PathVariable String id) {

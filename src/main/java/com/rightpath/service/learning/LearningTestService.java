@@ -302,6 +302,13 @@ public class LearningTestService {
      */
     @Transactional
     public TopicTestView submit(String email, String testId, Map<String, Integer> answers) {
+        return submit(email, testId, answers, null, null);
+    }
+
+    /** {@code warnings} and {@code endReason} come from the proctored exam screen; null on tests without one. */
+    @Transactional
+    public TopicTestView submit(String email, String testId, Map<String, Integer> answers, Integer warnings,
+            String endReason) {
         entitlements.require(email, LearningTier.LEARN);
         LearningTopicTest test = testRepository.findByTestKeyAndCandidateEmailIgnoreCase(testId, email)
                 .orElseThrow(() -> new ResourceNotFoundException("Test not found"));
@@ -316,6 +323,8 @@ public class LearningTestService {
             test.setScore(marked.score());
             List<FinalCodingView> codingNow = codingViews(email, test);
             test.setPassed(finalPassed(marked.score(), solvedCount(codingNow), codingNow.size()));
+            test.setWarnings(warnings);
+            test.setEndReason(endReason == null || endReason.isBlank() ? null : endReason.trim());
             test.setStatus(LearningTopicTest.SUBMITTED);
             test.setSubmittedAt(LocalDateTime.now());
             testRepository.save(test);

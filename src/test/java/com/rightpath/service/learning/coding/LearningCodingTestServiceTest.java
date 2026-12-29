@@ -238,6 +238,40 @@ class LearningCodingTestServiceTest {
     }
 
     @Test
+    void theAdminCanAssignAFinishedTestAgain() {
+        keepSaved();
+        org.mockito.Mockito.doAnswer(i -> saved.remove(i.<LearningCodingAttempt>getArgument(0)))
+                .when(attempts).delete(any(LearningCodingAttempt.class));
+        LearningCodingAttempt old = attempt(LearningCodingAttempt.KIND_FINAL, LearningCodingAttempt.STARTED, null);
+        old.setAssignedBy("admin@x");
+        old.setDueAt(NOW.plusDays(1));
+        saved.add(old);
+        when(attempts.findByAttemptKey("k")).thenReturn(Optional.of(old));
+        assertThrows(ResponseStatusException.class, () -> service.reassign("k", "boss@x"), "still to be taken");
+
+        old.setStatus(LearningCodingAttempt.SUBMITTED);
+        old.setScore(40);
+        old.setTestsPassed(1);
+        old.setTestsTotal(4);
+        old.setAnswersJson("[{\"questionId\":1,\"language\":\"java\",\"code\":\"old\"}]");
+        String retake = service.retry(ME, "k").id();
+        String again = service.reassign("k", "boss@x").test().id();
+        assertEquals(List.of("k", again), saved.stream().map(LearningCodingAttempt::getAttemptKey).toList(),
+                "the retake that was not opened gives way: " + retake);
+        LearningCodingAttempt fresh = saved.get(1);
+        assertEquals(old.getQuestionsJson(), fresh.getQuestionsJson());
+        assertEquals(null, fresh.getAnswersJson());
+        assertEquals(null, fresh.getDueAt());
+        assertEquals("boss@x", fresh.getAssignedBy());
+        assertEquals(again, service.start(ME, "JOB", "FINAL", null).id());
+
+        fresh.setStatus(LearningCodingAttempt.SUBMITTED);
+        String running = service.retry(ME, "k").id();
+        saved.get(2).setStartedAt(NOW);
+        assertThrows(ResponseStatusException.class, () -> service.reassign("k", "boss@x"), "in progress: " + running);
+    }
+
+    @Test
     void anAssignedTestKeepsToItsWindow() {
         keepSaved();
         service.assign(ME, request("WEEKLY", 6, NOW.plusHours(1), NOW.plusDays(1)), "a");

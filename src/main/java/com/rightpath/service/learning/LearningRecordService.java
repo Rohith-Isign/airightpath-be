@@ -103,14 +103,14 @@ public class LearningRecordService {
             return new AnswerSheetView(quickSheet(id, list, titles), true, list.stream()
                     .map(q -> new AnsweredQuestion(null, q.getPrompt(), strings(q.getOptionsJson()),
                             q.getSelectedIndex(), q.getCorrectIndex(), q.getExplanation()))
-                    .toList(), List.of());
+                    .toList(), List.of(), null, null);
         }
         if (REASSESSMENT.equals(kind)) {
             ReassessmentAttempt r = reassessments.findByAttemptKeyAndCandidateEmailIgnoreCase(id, email)
                     .filter(x -> ReassessmentAttempt.SUBMITTED.equals(x.getStatus()))
                     .orElseThrow(() -> new ResourceNotFoundException("Reassessment not found"));
             return new AnswerSheetView(sheet(r), r.getAnswersJson() != null,
-                    questions(r.getQuestionsJson(), r.getAnswersJson(), "skillName"), List.of());
+                    questions(r.getQuestionsJson(), r.getAnswersJson(), "skillName"), List.of(), null, null);
         }
         LearningTopicTest t = tests.findByTestKeyAndCandidateEmailIgnoreCase(id, email)
                 .filter(x -> LearningTopicTest.SUBMITTED.equals(x.getStatus()))
@@ -121,7 +121,8 @@ public class LearningRecordService {
         items(t.getCodingJson())
                 .forEach(c -> coding.add(new CodingPart(c.path("itemId").asText(), c.path("title").asText())));
         return new AnswerSheetView(sheet(t, topicTitles(email), jobs), true,
-                questions(t.getQuestionsJson(), t.getAnswersJson(), "topicTitle"), coding);
+                questions(t.getQuestionsJson(), t.getAnswersJson(), "topicTitle"), coding,
+                t.getWarnings(), t.getEndReason());
     }
 
     private static AnswerSheet sheet(LearningTopicTest t, Map<String, String> titles, Map<Long, String> jobs) {

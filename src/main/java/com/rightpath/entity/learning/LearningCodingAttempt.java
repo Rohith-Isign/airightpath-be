@@ -67,6 +67,8 @@ public class LearningCodingAttempt {
     /** Assigned tests: it can be opened from, and must be opened by, these times. Null means no limit. */
     private LocalDateTime opensAt;
     private LocalDateTime dueAt;
+    /** When the candidate was reminded of the last date; null until then. */
+    private LocalDateTime remindedAt;
 
     /** Practice on one topic: a CodingTopic name. Null for the overall mix, and for assigned tests. */
     @Column(length = 30)

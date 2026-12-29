@@ -398,7 +398,9 @@ public final class LearningDtos {
     }
 
     /** Unanswered questions may be left out of {@code answers}; they are marked wrong. */
-    public record TestSubmitRequest(@NotBlank String testId, @NotNull Map<String, Integer> answers) {
+    /** {@code warnings} and {@code endReason}: from the proctored final test; null on other tests. */
+    public record TestSubmitRequest(@NotBlank String testId, @NotNull Map<String, Integer> answers,
+            @Min(0) Integer warnings, @Size(max = 300) String endReason) {
     }
 
     // ── Dashboard ─────────────────────────────────────────────────────────

@@ -1,5 +1,7 @@
 package com.rightpath.repository.learning;
 
+import org.springframework.data.jpa.repository.Query;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,4 +24,24 @@ public interface LearningTopicTestRepository extends JpaRepository<LearningTopic
 
     List<LearningTopicTest> findByPlanIdAndKindAndCandidateEmailIgnoreCaseOrderByCreatedAtDesc(Long planId,
             String kind, String candidateEmail);
+
+    /** A submitted test without its questions and answers. */
+    interface TestRow {
+        Long getPlanId();
+
+        String getTopicKey();
+
+        String getKind();
+
+        Integer getScore();
+
+        Boolean getPassed();
+
+        LocalDateTime getSubmittedAt();
+    }
+
+    /** Admin only: every candidate's submitted tests. */
+    @Query("select t.planId as planId, t.topicKey as topicKey, t.kind as kind, t.score as score, "
+            + "t.passed as passed, t.submittedAt as submittedAt from LearningTopicTest t where t.status = 'SUBMITTED'")
+    List<TestRow> findSubmittedRows();
 }
