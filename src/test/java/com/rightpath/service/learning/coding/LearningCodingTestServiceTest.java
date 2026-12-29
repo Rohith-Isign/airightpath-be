@@ -333,8 +333,30 @@ class LearningCodingTestServiceTest {
     }
 
     @Test
-    void anAssignedTestCannotBeTakenAgain() {
-        attempt(LearningCodingAttempt.KIND_WEEKLY, LearningCodingAttempt.SUBMITTED, NOW);
+    void anAssignedTestIsTakenAgainUntilEveryTestCasePasses() {
+        keepSaved();
+        LearningCodingAttempt first = attempt(LearningCodingAttempt.KIND_WEEKLY, LearningCodingAttempt.STARTED,
+                NOW.minusMinutes(5));
+        first.setAssignedBy("admin@x");
+        first.setDueAt(NOW.minusMinutes(1));
+        saved.add(first);
+        runnerPasses(1);
+        service.submit(ME, "k", new SubmitRequest(
+                List.of(new Answer(1, "java", "half"), new Answer(2, "java", "half")), null, 0));
+        assertTrue(service.result(ME, "k").canRetry());
+
+        var again = service.retry(ME, "k");
+        assertEquals("WEEKLY", again.kind());
+        assertEquals(2, again.tryNo());
+        assertEquals("admin@x", saved.get(1).getAssignedBy(), "the admin still sees it with the assigned tests");
+        assertEquals(null, again.dueAt(), "the old last date does not block the retake");
+        assertEquals(again.id(), service.summary(ME, "JOB").openWeekly().id());
+
+        when(attempts.findByAttemptKeyAndCandidateEmailIgnoreCase(again.id(), ME)).thenReturn(Optional.of(saved.get(1)));
+        service.begin(ME, again.id());
+        runnerPasses(2);
+        assertTrue(service.submit(ME, again.id(), new SubmitRequest(List.of(), null, 0)).complete());
+        assertEquals(List.of(50, 100), service.result(ME, "k").tries().stream().map(x -> x.score()).toList());
         assertThrows(ResponseStatusException.class, () -> service.retry(ME, "k"));
     }
 

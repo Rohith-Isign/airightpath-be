@@ -231,25 +231,24 @@ public class LearningCodingTestService {
                 .findFirst().orElse(null);
     }
 
-    /** Practice is for learning: the same questions again, starting from the last code, until all test cases pass. */
+    /** Any coding test: the same questions again, starting from the last code, until all test cases pass. */
     public AttemptView retry(String email, String key) {
         LearningCodingAttempt a = own(email, key);
-        if (!LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only practice can be taken again.");
-        }
+        boolean practice = LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind());
         List<LearningCodingAttempt> history = history(email, a.getJobPrefix());
         List<LearningCodingAttempt> tries = tries(history, a.rootKey());
         if (tries.stream().anyMatch(LearningCodingAttempt::complete)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "You have already completed this practice.");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "You have already completed this test: every test case passes.");
         }
         for (LearningCodingAttempt t : tries) {
             if (LearningCodingAttempt.STARTED.equals(t.getStatus())) {
                 return view(t);
             }
         }
-        if (running(history) != null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "You have another practice test running. Finish it first.");
+        if ((practice ? running(history) : open(history, a.getKind())) != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, practice
+                    ? "You have another practice test running. Finish it first."
+                    : "You have another test of this type to take. Finish it first.");
         }
         LearningCodingAttempt last = tries.get(tries.size() - 1);
         LearningCodingAttempt next = new LearningCodingAttempt();
@@ -258,6 +257,7 @@ public class LearningCodingTestService {
         next.setJobPrefix(last.getJobPrefix());
         next.setKind(last.getKind());
         next.setTopic(last.getTopic());
+        next.setAssignedBy(last.getAssignedBy());
         next.setRetryOf(last.rootKey());
         next.setTryNo(tries.size() + 1);
         next.setQuestionsJson(last.getQuestionsJson());
@@ -268,7 +268,7 @@ public class LearningCodingTestService {
         return view(attempts.save(next));
     }
 
-    /** Every try on one practice set, oldest first. */
+    /** Every try on one set of questions, oldest first. */
     private static List<LearningCodingAttempt> tries(List<LearningCodingAttempt> rows, String rootKey) {
         return rows.stream().filter(t -> rootKey.equals(t.rootKey()))
                 .sorted(Comparator.comparingInt(LearningCodingTestService::tryNo)).toList();
@@ -656,14 +656,11 @@ public class LearningCodingTestService {
                     text(q.path("Difficulty")), r.path("language").asText(null), r.path("code").asText(null),
                     r.path("testsPassed").asInt(), r.path("testsTotal").asInt()));
         }
-        boolean practice = LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind());
-        List<LearningCodingAttempt> tries = practice
-                ? tries(done(attempts.findByCandidateEmailIgnoreCase(a.getCandidateEmail()),
-                        LearningCodingAttempt.KIND_PRACTICE), a.rootKey())
-                : List.of(a);
+        List<LearningCodingAttempt> tries = tries(
+                done(attempts.findByCandidateEmailIgnoreCase(a.getCandidateEmail()), a.getKind()), a.rootKey());
         return new ResultView(view(a), a.getWarnings(), a.getEndReason(), questions,
                 tries.stream().map(this::view).toList(),
-                practice && tries.stream().noneMatch(LearningCodingAttempt::complete));
+                tries.stream().noneMatch(LearningCodingAttempt::complete));
     }
 
     // ── Admin: assigning weekly and final tests ───────────────────────────

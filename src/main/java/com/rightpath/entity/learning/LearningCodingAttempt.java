@@ -72,7 +72,7 @@ public class LearningCodingAttempt {
     @Column(length = 30)
     private String topic;
 
-    /** Practice taken again: the key of its first try, whose questions this one repeats. Null on a first try. */
+    /** Taken again: the key of its first try, whose questions this one repeats. Null on a first try. */
     @Column(name = "retry_of", length = 36)
     private String retryOf;
 

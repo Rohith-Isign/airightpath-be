@@ -92,7 +92,7 @@ import com.rightpath.util.BusinessSchedule;
  *       adds a harder set, up to {@value #MAX_BATCHES_PER_TOPIC} sets per
  *       topic. At most {@value #DAILY_QUESTION_LIMIT} new questions a day per
  *       candidate, which bounds AI cost and stops scripted abuse.</li>
- *   <li><b>MCQ: the first answer stands.</b> The answer and explanation are
+ *   <li><b>MCQ: a right answer stands, a wrong one can be retaken.</b> The answer and explanation are
  *       revealed after answering. Correct = SOLVED, wrong = ATTEMPTED.</li>
  *   <li><b>Coding: Run vs Submit.</b> Run uses the samples (or the candidate's
  *       own input) and is never graded. Submit runs the samples and the hidden
@@ -935,15 +935,15 @@ public class PracticeService {
             if (selectedIndex < 0 || selectedIndex >= c.options().size()) {
                 throw new IllegalArgumentException("Choose one of the options.");
             }
-            if (item.getSelectedIndex() != null) {
-                // The first answer stands; asking again returns the recorded result.
+            if (item.isSolved()) {
+                // A right answer stands; a wrong one can be taken again.
                 return new McqAnswerResult(item.getSelectedIndex() == a.correctIndex(), a.correctIndex(),
                         a.explanation(), summary(item), List.of());
             }
             List<BadgeView> before = badges(email);
             boolean correct = selectedIndex == a.correctIndex();
             item.setSelectedIndex(selectedIndex);
-            item.setAttempts(1);
+            item.setAttempts(item.getAttempts() + 1);
             item.setStatus(correct ? PracticeItem.SOLVED : PracticeItem.ATTEMPTED);
             if (correct) {
                 item.setSolvedAt(LocalDateTime.now());

@@ -367,9 +367,8 @@ public class LearningTrackingService {
                             case LearningCodingAttempt.KIND_FINAL -> "Final coding test";
                             default -> "Coding practice"
                                     + (CodingTopic.named(a.getTopic()) == null ? ""
-                                            : ": " + CodingTopic.named(a.getTopic()).title())
-                                    + (a.getTryNo() == null ? "" : ", try " + a.getTryNo());
-                        }, "Coding", a.getScore(), a.getTestsPassed(), a.getTestsTotal(), a.getPassed(),
+                                            : ": " + CodingTopic.named(a.getTopic()).title());
+                        } + (a.getTryNo() == null ? "" : ", try " + a.getTryNo()), "Coding", a.getScore(), a.getTestsPassed(), a.getTestsTotal(), a.getPassed(),
                         a.getSubmittedAt()))
                 .toList();
     }

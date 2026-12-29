@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.HashMap;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,6 +64,19 @@ import com.rightpath.service.InterviewReviewService;
  */
 @Service
 public class SkillGapAnalyzer {
+
+    /** What a candidate reads for a job skill that no interview has scored yet. */
+    static final String TO_IMPROVE = "The role needs this skill. Learn it now, so you are ready when an interview asks about it.";
+
+    /** Roadmaps saved before the wording changed still hold these sentences. */
+    private static final Pattern OLD_UNTESTED_WORDING = Pattern.compile(
+            "No question in the .{1,60}? interview tested this, so there is no score for it — it is a gap in coverage, not a low mark\\."
+                    + "|Not yet assessed in a released interview — learn the fundamentals and pass the topic test to become job-ready\\.");
+
+    /** Saved evidence in today's wording. Anything else is returned untouched. */
+    static String currentWording(String evidence) {
+        return evidence == null ? null : OLD_UNTESTED_WORDING.matcher(evidence).replaceAll(TO_IMPROVE);
+    }
 
     private static final Logger log = LoggerFactory.getLogger(SkillGapAnalyzer.class);
 
@@ -357,7 +371,7 @@ public class SkillGapAnalyzer {
                 GapBuilder g = new GapBuilder(canonicalName, "JOB_REQUIRED");
                 g.status = "NOT_ASSESSED";
                 g.priority = "MEDIUM";
-                g.evidence.add("Required skill listed on this job posting. Not yet assessed in a released interview — learn the fundamentals and pass the topic test to become job-ready.");
+                g.evidence.add("Required skill listed on this job posting. Learn the fundamentals and pass the topic test to become job-ready.");
                 filteredGaps.put(rk, g);
             }
         }
@@ -443,8 +457,7 @@ public class SkillGapAnalyzer {
                     GapBuilder g = new GapBuilder(s.name, stage);
                     g.status = "NOT_ASSESSED";
                     g.priority = missingCore.contains(k) ? "MEDIUM" : "LOW";
-                    g.evidence.add("No question in the " + stage.replace('_', ' ')
-                            + " interview tested this, so there is no score for it — it is a gap in coverage, not a low mark.");
+                    g.evidence.add(TO_IMPROVE);
                     gaps.put(k, g);
                 }
                 continue;

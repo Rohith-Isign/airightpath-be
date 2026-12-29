@@ -595,7 +595,7 @@ public class LearningPlanService {
                         && LearningTopicTest.KIND_RETEST.equals(x.getKind()))
                 .findFirst().map(LearningTopicTest::getScore).orElse(null);
         return new TopicView(t.getTopicKey(), t.getPosition(), t.getTitle(), t.getSkillName(), t.getPriority(),
-                t.getEstimatedMinutes(), objectives(t), t.getConceptSummary(), withheld ? null : t.getEvidence(),
+                t.getEstimatedMinutes(), objectives(t), t.getConceptSummary(), withheld ? null : SkillGapAnalyzer.currentWording(t.getEvidence()),
                 withheld ? null : t.getBaselineScore(),
                 t.getStatus(), t.getLessonJson() != null, testScore, retestScore, t.getProgramStage());
     }
