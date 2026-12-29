@@ -25,6 +25,15 @@ spec:
       - name: rightpath-app-backend
         image: rprighpathacr1.azurecr.io/rightpath-app-backend:43
         command: ["java", "-jar", "rightpath.jar", "--spring.config.location=/etc/config/application.properties"]
+        # Candidate code runs inside this container, so it must not be root or able to gain privileges.
+        # 1001 is appuser from the Dockerfile.
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 1001
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
         ports:
         - containerPort: 8081
         volumeMounts:
