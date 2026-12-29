@@ -3,7 +3,12 @@ package com.rightpath.dto.learning;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /** Proctored learning coding tests: practice, weekly and final. */
@@ -18,7 +23,8 @@ public final class CodingTestDtos {
     /** An attempt without its questions: those are sent only once the clock starts. */
     public record AttemptView(String id, String kind, String jobPrefix, String status, int questionCount,
             int durationMinutes, Integer score, Integer testsPassed, Integer testsTotal, Boolean passed,
-            LocalDateTime createdAt, LocalDateTime submittedAt) {
+            LocalDateTime createdAt, LocalDateTime startedAt, LocalDateTime submittedAt, LocalDateTime opensAt,
+            LocalDateTime dueAt) {
     }
 
     /** The paper, as the exam screen reads it, and the time left on the server's clock. */
@@ -39,8 +45,24 @@ public final class CodingTestDtos {
     public record SubmitRequest(List<Answer> answers, String endReason, Integer warnings) {
     }
 
-    /** What the roadmap cards show for one job. */
-    public record Summary(String jobPrefix, int passMark, boolean weeklyDone,
-            AttemptView lastPractice, AttemptView lastWeekly, AttemptView bestFinal, int practiceCount) {
+    /** What the roadmap cards show for one job. {@code open...}: assigned and still to be taken, or in progress. */
+    public record Summary(String jobPrefix, int passMark, AttemptView lastPractice, AttemptView lastWeekly,
+            AttemptView bestFinal, AttemptView openWeekly, AttemptView openFinal) {
+    }
+
+    // ── Admin: Manage Access ──────────────────────────────────────────────
+
+    /** {@code questions}: the paper, in the shape L1 papers use. */
+    public record AssignRequest(@NotBlank String jobPrefix, @NotBlank String kind, @NotNull JsonNode questions,
+            @Min(5) @Max(120) int minutesPerQuestion, LocalDateTime opensAt, LocalDateTime dueAt) {
+    }
+
+    /** {@code state}: SCHEDULED, OPEN, IN_PROGRESS, MISSED or SUBMITTED. */
+    public record AssignedTest(AttemptView test, String state, String assignedBy, List<String> questionTitles,
+            Integer warnings, String endReason) {
+    }
+
+    /** {@code emailed}: false when the test was assigned but the email could not be sent. */
+    public record AssignResult(AssignedTest assigned, boolean emailed) {
     }
 }

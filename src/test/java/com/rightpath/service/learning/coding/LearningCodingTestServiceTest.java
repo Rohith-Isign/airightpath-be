@@ -13,7 +13,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -28,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rightpath.dto.learning.CodingTestDtos.Answer;
+import com.rightpath.dto.learning.CodingTestDtos.AssignRequest;
 import com.rightpath.dto.learning.CodingTestDtos.SubmitRequest;
 import com.rightpath.entity.Assessment;
 import com.rightpath.entity.QuestionBankAssignment;
@@ -77,7 +77,6 @@ class LearningCodingTestServiceTest {
         plan.setJobPrefix("JOB");
         lenient().when(plans.findByCandidateEmailIgnoreCaseAndJobPrefix(ME, "JOB")).thenReturn(Optional.of(plan));
         lenient().when(schedule.now()).thenReturn(NOW);
-        lenient().when(schedule.today()).thenReturn(NOW.toLocalDate());
         lenient().when(attempts.findByCandidateEmailIgnoreCase(ME)).thenReturn(saved);
         lenient().when(attempts.findByCandidateEmailIgnoreCaseAndJobPrefixOrderByCreatedAtDesc(ME, "JOB"))
                 .thenReturn(saved);
@@ -174,22 +173,65 @@ class LearningCodingTestServiceTest {
         assertEquals(3, ids(3).size(), "topped up from another job");
     }
 
-    @Test
-    void theWeeklyTestIsOncePerWeek() {
-        LearningCodingAttempt a = attempt(LearningCodingAttempt.KIND_WEEKLY, LearningCodingAttempt.SUBMITTED, NOW);
-        a.setWeekKey(LearningCodingTestService.weekKey(NOW.toLocalDate()));
-        saved.add(a);
-        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+    private AssignRequest request(String kind, int questions, LocalDateTime opensAt, LocalDateTime dueAt) {
+        var paper = new ObjectMapper().createArrayNode();
+        for (int n = 1; n <= questions; n++) {
+            paper.addObject().put("title", "P" + n).putArray("testCases").addObject().put("input", "1")
+                    .put("expectedOutput", "1");
+        }
+        return new AssignRequest("JOB", kind, paper, 25, opensAt, dueAt);
+    }
 
-        a.setWeekKey(LearningCodingTestService.weekKey(NOW.toLocalDate().minusWeeks(1)));
-        bankHas(item(5, "JOB"));
-        assertEquals("STARTED", service.start(ME, "JOB", "WEEKLY").status());
+    private void keepSaved() {
+        when(attempts.save(any())).thenAnswer(i -> {
+            if (!saved.contains(i.<LearningCodingAttempt>getArgument(0))) {
+                saved.add(i.getArgument(0));
+            }
+            return i.getArgument(0);
+        });
     }
 
     @Test
-    void weeksFollowTheIsoCalendarOverNewYear() {
-        assertEquals("2026-W53", LearningCodingTestService.weekKey(LocalDate.of(2026, 12, 29)));
-        assertEquals("2026-W53", LearningCodingTestService.weekKey(LocalDate.of(2027, 1, 1)));
+    void weeklyAndFinalTestsOpenOnlyWhenTheAdminAssignsThem() {
+        keepSaved();
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+        service.assign(ME, request("WEEKLY", 6, null, null), "admin@x");
+        var test = service.start(ME, "JOB", "WEEKLY");
+        assertEquals(6, test.questionCount());
+        assertEquals(150, test.durationMinutes());
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "FINAL"));
+    }
+
+    @Test
+    void anAssignedTestNeedsSixQuestionsAndOneOpenAtATime() {
+        keepSaved();
+        assertThrows(ResponseStatusException.class, () -> service.assign(ME, request("FINAL", 5, null, null), "a"));
+        service.assign(ME, request("FINAL", 6, null, null), "a");
+        assertThrows(ResponseStatusException.class, () -> service.assign(ME, request("FINAL", 6, null, null), "a"));
+        service.assign(ME, request("WEEKLY", 6, null, null), "a");
+    }
+
+    @Test
+    void anAssignedTestKeepsToItsWindow() {
+        keepSaved();
+        service.assign(ME, request("WEEKLY", 6, NOW.plusHours(1), NOW.plusDays(1)), "a");
+        assertEquals("SCHEDULED", service.assigned(ME).get(0).state());
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+        when(schedule.now()).thenReturn(NOW.plusHours(2));
+        assertEquals("STARTED", service.start(ME, "JOB", "WEEKLY").status());
+        when(schedule.now()).thenReturn(NOW.plusDays(2));
+        assertEquals("MISSED", service.assigned(ME).get(0).state());
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+    }
+
+    @Test
+    void practiceDoesNotShowQuestionsFromAnAssignedTest() {
+        LearningCodingAttempt a = attempt(LearningCodingAttempt.KIND_WEEKLY, LearningCodingAttempt.STARTED, null);
+        a.setBankIdsJson(null);
+        a.setAssignedBy("admin@x");
+        saved.add(a);
+        bankHas(item(1, "JOB"), item(2, "JOB"), item(3, "JOB"));
+        assertEquals(Set.of(3L), ids(2));
     }
 
     @Test

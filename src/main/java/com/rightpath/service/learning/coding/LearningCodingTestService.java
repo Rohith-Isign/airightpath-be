@@ -1,9 +1,7 @@
 package com.rightpath.service.learning.coding;
 
 import java.time.Duration;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -31,6 +29,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rightpath.dto.CodeSubmissionResponseDTO;
 import com.rightpath.dto.TestCaseDTO;
 import com.rightpath.dto.learning.CodingTestDtos.Answer;
+import com.rightpath.dto.learning.CodingTestDtos.AssignRequest;
+import com.rightpath.dto.learning.CodingTestDtos.AssignedTest;
 import com.rightpath.dto.learning.CodingTestDtos.AttemptView;
 import com.rightpath.dto.learning.CodingTestDtos.PaperView;
 import com.rightpath.dto.learning.CodingTestDtos.RunRequest;
@@ -125,17 +125,13 @@ public class LearningCodingTestService {
 
     // ── Rules ─────────────────────────────────────────────────────────────
 
-    static int questionCount(String kind) {
-        return LearningCodingAttempt.KIND_PRACTICE.equals(kind) ? 2 : 3;
-    }
+    static final int PRACTICE_QUESTIONS = 2;
+    /** Questions on a weekly or final test, as on an L1 coding paper. */
+    static final int ASSIGNED_QUESTIONS = 6;
 
     /** 25 minutes a question, the L1 default. */
     static int durationMinutes(int questions) {
         return questions * 25;
-    }
-
-    static String weekKey(LocalDate day) {
-        return String.format("%d-W%02d", day.get(IsoFields.WEEK_BASED_YEAR), day.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR));
     }
 
     static String kindOf(String raw) {
@@ -149,29 +145,32 @@ public class LearningCodingTestService {
 
     // ── Starting ──────────────────────────────────────────────────────────
 
-    /** Picks a paper (or hands back the unfinished one). The questions are sent by {@link #begin}. */
+    /**
+     * Practice: picks a paper, or hands back the unfinished one. Weekly and final: the test the admin assigned.
+     * The questions are sent by {@link #begin}.
+     */
     public AttemptView start(String email, String jobPrefix, String rawKind) {
-        String job = requireJob(email, jobPrefix);
         String kind = kindOf(rawKind);
-        List<LearningCodingAttempt> history = history(email, job);
-        String week = weekKey(schedule.today());
-
-        if (LearningCodingAttempt.KIND_WEEKLY.equals(kind) && weeklyDone(history, week)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "You have already taken this week's coding test. A new one opens on Monday.");
+        if (!LearningCodingAttempt.KIND_PRACTICE.equals(kind)) {
+            entitlements.require(email, LearningTier.LEARN);
+            LearningCodingAttempt open = open(history(email, jobPrefix.trim()), kind);
+            if (open == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "This test has not been assigned to you yet. Your administrator assigns it.");
+            }
+            requireOpened(open);
+            return view(open);
         }
+        String job = requireJob(email, jobPrefix);
+        List<LearningCodingAttempt> history = history(email, job);
         // Handed back, not redrawn, so leaving the page cannot be used to fish for easier questions.
         for (LearningCodingAttempt a : history) {
             if (a.getKind().equals(kind) && LearningCodingAttempt.STARTED.equals(a.getStatus())) {
-                if (a.getStartedAt() == null && a.getWeekKey() != null && !week.equals(a.getWeekKey())) {
-                    a.setWeekKey(week);
-                    attempts.save(a);
-                }
                 return view(a);
             }
         }
 
-        List<QuestionBankItem> picked = pickOrSupply(email, job, questionCount(kind));
+        List<QuestionBankItem> picked = pickOrSupply(email, job, PRACTICE_QUESTIONS);
         if (picked.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,
                     "We could not prepare coding questions just now. Please try again in a minute.");
@@ -188,7 +187,6 @@ public class LearningCodingTestService {
         a.setCandidateEmail(email);
         a.setJobPrefix(job);
         a.setKind(kind);
-        a.setWeekKey(LearningCodingAttempt.KIND_WEEKLY.equals(kind) ? week : null);
         a.setQuestionsJson(paper.toString());
         a.setBankIdsJson(write(picked.stream().map(QuestionBankItem::getId).toList()));
         a.setDurationMinutes(durationMinutes(paper.size()));
@@ -200,6 +198,11 @@ public class LearningCodingTestService {
     public PaperView begin(String email, String key) {
         LearningCodingAttempt a = own(email, key);
         if (a.getStartedAt() == null) {
+            requireOpened(a);
+            if (missed(a)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "The last date for this test has passed. Ask your administrator to assign it again.");
+            }
             a.setStartedAt(schedule.now());
             a = attempts.save(a);
         }
@@ -208,6 +211,25 @@ public class LearningCodingTestService {
         }
         long left = Math.max(0, Duration.between(schedule.now(), deadline(a)).toSeconds());
         return new PaperView(view(a), a.getQuestionsJson(), left);
+    }
+
+    private void requireOpened(LearningCodingAttempt a) {
+        if (a.getStartedAt() == null && a.getOpensAt() != null && schedule.now().isBefore(a.getOpensAt())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This test opens on " + schedule.format(a.getOpensAt()) + ".");
+        }
+    }
+
+    /** Assigned, never opened, and its last date is gone. A test already running keeps its full time. */
+    private boolean missed(LearningCodingAttempt a) {
+        return LearningCodingAttempt.STARTED.equals(a.getStatus()) && a.getStartedAt() == null && a.getDueAt() != null
+                && schedule.now().isAfter(a.getDueAt());
+    }
+
+    /** The assigned test of this kind still to be taken or in progress; null when there is none. */
+    private LearningCodingAttempt open(List<LearningCodingAttempt> history, String kind) {
+        return history.stream().filter(a -> kind.equals(a.getKind())
+                && LearningCodingAttempt.STARTED.equals(a.getStatus()) && !missed(a)).findFirst().orElse(null);
     }
 
     /** A paper from the bank; when it would be short or repeat questions, the bank is topped up first. */
@@ -246,7 +268,18 @@ public class LearningCodingTestService {
     /** Unseen questions first, then the least recently seen; real papers' before supplied ones, the job's own before other jobs'. */
     private Picked pickCounted(String email, String job, int count) {
         Map<Long, LocalDateTime> seenAt = new HashMap<>();
+        // Assigned papers carry no bank ids, so their questions are matched by wording.
+        Map<String, LocalDateTime> assignedAt = new HashMap<>();
+        Set<String> assignedPending = new HashSet<>();
         for (LearningCodingAttempt a : attempts.findByCandidateEmailIgnoreCase(email)) {
+            if (a.getAssignedBy() != null) {
+                for (JsonNode q : parse(a.getQuestionsJson())) {
+                    assignedAt.merge(wording(q), a.getCreatedAt(), LearningCodingTestService::later);
+                    if (LearningCodingAttempt.STARTED.equals(a.getStatus())) {
+                        assignedPending.add(wording(q));
+                    }
+                }
+            }
             readIds(a.getBankIdsJson()).forEach(id -> seenAt.merge(id, a.getCreatedAt(), LearningCodingTestService::later));
         }
         Set<Long> pending = new HashSet<>();
@@ -261,6 +294,17 @@ public class LearningCodingTestService {
         }
 
         List<QuestionBankItem> all = new ArrayList<>(bank.findByAssessmentType(AssessmentType.CODING));
+        if (!assignedAt.isEmpty()) {
+            for (QuestionBankItem i : all) {
+                String wording = wording(parse(i.getContent()));
+                if (assignedPending.contains(wording)) {
+                    pending.add(i.getId());
+                }
+                if (assignedAt.containsKey(wording)) {
+                    seenAt.merge(i.getId(), assignedAt.get(wording), LearningCodingTestService::later);
+                }
+            }
+        }
         // The same question can be kept under two jobs: hide both copies of a pending one, and use only one otherwise.
         Set<String> used = new HashSet<>();
         all.stream().filter(i -> pending.contains(i.getId())).forEach(i -> used.add(i.getContentHash()));
@@ -283,6 +327,12 @@ public class LearningCodingTestService {
             }
         }
         return new Picked(picked, (int) picked.stream().filter(i -> !seenAt.containsKey(i.getId())).count());
+    }
+
+    /** What makes two questions the same: title and problem text, as in the question bank. */
+    private static String wording(JsonNode q) {
+        String title = q.path("title").asText(q.path("question").asText(""));
+        return (title + "|" + q.path("description").asText("")).toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
     }
 
     private static LocalDateTime later(LocalDateTime a, LocalDateTime b) {
@@ -442,12 +492,12 @@ public class LearningCodingTestService {
         List<LearningCodingAttempt> practice = done(history, LearningCodingAttempt.KIND_PRACTICE);
         List<LearningCodingAttempt> weekly = done(history, LearningCodingAttempt.KIND_WEEKLY);
         return new Summary(job, PASS_PERCENT,
-                weeklyDone(history, weekKey(schedule.today())),
                 practice.isEmpty() ? null : view(practice.get(0)),
                 weekly.isEmpty() ? null : view(weekly.get(0)),
                 done(history, LearningCodingAttempt.KIND_FINAL).stream()
                         .max(Comparator.comparingInt(LearningCodingAttempt::getScore)).map(this::view).orElse(null),
-                practice.size());
+                viewOrNull(open(history, LearningCodingAttempt.KIND_WEEKLY)),
+                viewOrNull(open(history, LearningCodingAttempt.KIND_FINAL)));
     }
 
     private static List<LearningCodingAttempt> done(List<LearningCodingAttempt> history, String kind) {
@@ -455,9 +505,89 @@ public class LearningCodingTestService {
                 && LearningCodingAttempt.SUBMITTED.equals(a.getStatus()) && a.getScore() != null).toList();
     }
 
-    static boolean weeklyDone(List<LearningCodingAttempt> history, String week) {
-        return history.stream().anyMatch(a -> LearningCodingAttempt.KIND_WEEKLY.equals(a.getKind())
-                && LearningCodingAttempt.SUBMITTED.equals(a.getStatus()) && week.equals(a.getWeekKey()));
+    private AttemptView viewOrNull(LearningCodingAttempt a) {
+        return a == null ? null : view(a);
+    }
+
+    // ── Admin: assigning weekly and final tests ───────────────────────────
+    // The controller checks the admin permission; these take the candidate's email.
+
+    /** Weekly and final tests assigned to a candidate, newest first, with their results. */
+    public List<AssignedTest> assigned(String candidateEmail) {
+        List<LearningCodingAttempt> rows = attempts.findByCandidateEmailIgnoreCase(candidateEmail).stream()
+                .filter(a -> a.getAssignedBy() != null)
+                .sorted(Comparator.comparing(LearningCodingAttempt::getCreatedAt).reversed()).toList();
+        closeExpired(rows);
+        return rows.stream().map(this::assignedView).toList();
+    }
+
+    public AssignedTest assign(String candidateEmail, AssignRequest req, String admin) {
+        String kind = kindOf(req.kind());
+        if (LearningCodingAttempt.KIND_PRACTICE.equals(kind)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Practice does not need to be assigned.");
+        }
+        String job = req.jobPrefix().trim();
+        if (open(history(candidateEmail, job), kind) != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This candidate already has an open test of this type for " + job
+                            + ". Remove it first, or wait until it is submitted.");
+        }
+        if (req.dueAt() != null && (!req.dueAt().isAfter(schedule.now())
+                || req.opensAt() != null && !req.dueAt().isAfter(req.opensAt()))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "The last date must be in the future and after the opening time.");
+        }
+        ArrayNode paper = json.createArrayNode();
+        Set<String> wordings = new HashSet<>();
+        for (JsonNode q : req.questions()) {
+            if (!(q instanceof ObjectNode) || cases(q).isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question " + (paper.size() + 1)
+                        + " has no test cases, so it cannot be marked. Choose another one.");
+            }
+            if (!wordings.add(wording(q))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The same question was chosen twice.");
+            }
+            ObjectNode copy = q.deepCopy();
+            copy.put("id", paper.size() + 1);
+            paper.add(copy);
+        }
+        if (paper.size() != ASSIGNED_QUESTIONS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "A coding test needs exactly " + ASSIGNED_QUESTIONS + " questions.");
+        }
+        LearningCodingAttempt a = new LearningCodingAttempt();
+        a.setAttemptKey(UUID.randomUUID().toString());
+        a.setCandidateEmail(candidateEmail);
+        a.setJobPrefix(job);
+        a.setKind(kind);
+        a.setAssignedBy(admin);
+        a.setOpensAt(req.opensAt());
+        a.setDueAt(req.dueAt());
+        a.setQuestionsJson(paper.toString());
+        a.setDurationMinutes(paper.size() * req.minutesPerQuestion());
+        a.setCreatedAt(schedule.now());
+        return assignedView(attempts.save(a));
+    }
+
+    /** Takes back a test the candidate has not opened. One that was opened is a record and stays. */
+    public void unassign(String key) {
+        LearningCodingAttempt a = attempts.findByAttemptKey(key).filter(x -> x.getAssignedBy() != null)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Test not found."));
+        if (a.getStartedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "The candidate has already opened this test, so it cannot be removed.");
+        }
+        attempts.delete(a);
+    }
+
+    private AssignedTest assignedView(LearningCodingAttempt a) {
+        List<String> titles = new ArrayList<>();
+        parse(a.getQuestionsJson()).forEach(q -> titles.add(q.path("title").asText("")));
+        String state = LearningCodingAttempt.SUBMITTED.equals(a.getStatus()) ? "SUBMITTED"
+                : a.getStartedAt() != null ? "IN_PROGRESS"
+                : missed(a) ? "MISSED"
+                : a.getOpensAt() != null && schedule.now().isBefore(a.getOpensAt()) ? "SCHEDULED" : "OPEN";
+        return new AssignedTest(view(a), state, a.getAssignedBy(), titles, a.getWarnings(), a.getEndReason());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
@@ -474,7 +604,12 @@ public class LearningCodingTestService {
     private List<LearningCodingAttempt> history(String email, String job) {
         List<LearningCodingAttempt> history = attempts
                 .findByCandidateEmailIgnoreCaseAndJobPrefixOrderByCreatedAtDesc(email, job);
-        for (LearningCodingAttempt a : history) {
+        closeExpired(history);
+        return history;
+    }
+
+    private void closeExpired(List<LearningCodingAttempt> rows) {
+        for (LearningCodingAttempt a : rows) {
             try {
                 closeIfExpired(a);
             } catch (RuntimeException e) {
@@ -482,7 +617,6 @@ public class LearningCodingTestService {
                 log.warn("Could not grade expired coding test {}: {}", a.getAttemptKey(), e.getMessage());
             }
         }
-        return history;
     }
 
     private LearningCodingAttempt own(String email, String key) {
@@ -521,7 +655,8 @@ public class LearningCodingTestService {
     private AttemptView view(LearningCodingAttempt a) {
         return new AttemptView(a.getAttemptKey(), a.getKind(), a.getJobPrefix(), a.getStatus(),
                 parse(a.getQuestionsJson()).size(), a.getDurationMinutes(), a.getScore(), a.getTestsPassed(),
-                a.getTestsTotal(), a.getPassed(), a.getCreatedAt(), a.getSubmittedAt());
+                a.getTestsTotal(), a.getPassed(), a.getCreatedAt(), a.getStartedAt(), a.getSubmittedAt(),
+                a.getOpensAt(), a.getDueAt());
     }
 
     private Map<Integer, Answer> readAnswers(LearningCodingAttempt a) {

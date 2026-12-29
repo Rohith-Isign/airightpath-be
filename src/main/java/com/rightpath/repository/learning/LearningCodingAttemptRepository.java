@@ -7,11 +7,14 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 import com.rightpath.entity.learning.LearningCodingAttempt;
 
-/** Every read is scoped by candidate email, so one candidate never sees another's attempts. */
+/** Candidate reads are scoped by email, so one never sees another's attempts. */
 public interface LearningCodingAttemptRepository extends JpaRepository<LearningCodingAttempt, Long> {
 
     Optional<LearningCodingAttempt> findByAttemptKeyAndCandidateEmailIgnoreCase(String attemptKey,
             String candidateEmail);
+
+    /** Admin only: not scoped to a candidate. */
+    Optional<LearningCodingAttempt> findByAttemptKey(String attemptKey);
 
     List<LearningCodingAttempt> findByCandidateEmailIgnoreCaseAndJobPrefixOrderByCreatedAtDesc(String candidateEmail,
             String jobPrefix);

@@ -20,13 +20,12 @@ import lombok.Setter;
  *
  * <ul>
  *   <li>{@link #KIND_PRACTICE}: any time, a short paper to practise.</li>
- *   <li>{@link #KIND_WEEKLY}: once per week per job ({@code weekKey}, e.g. 2026-W52).</li>
- *   <li>{@link #KIND_FINAL}: the final coding test for the job's roadmap.</li>
+ *   <li>{@link #KIND_WEEKLY} and {@link #KIND_FINAL}: assigned by an admin in Manage Access, with the questions
+ *       they chose and an optional window. The row exists from the moment it is assigned.</li>
  * </ul>
  *
- * <p>Questions come from the job's coding question bank (questions used in
- * earlier L1 papers), picked at random and avoiding the candidate's recent ones,
- * so no two papers are the same. {@code questionsJson} is the paper as the exam
+ * <p>Practice questions come from the coding question bank (questions used in
+ * earlier L1 papers), picked at random and avoiding ones the candidate has seen. {@code questionsJson} is the paper as the exam
  * screen reads it; {@code bankIdsJson} the bank rows it came from.</p>
  */
 @Entity
@@ -61,9 +60,13 @@ public class LearningCodingAttempt {
     @Column(nullable = false, length = 16)
     private String kind;
 
-    /** WEEKLY only: ISO week, e.g. 2026-W52. */
-    @Column(name = "week_key", length = 10)
-    private String weekKey;
+    /** The admin who assigned it; null for practice. */
+    @Column(name = "assigned_by", length = 191)
+    private String assignedBy;
+
+    /** Assigned tests: it can be opened from, and must be opened by, these times. Null means no limit. */
+    private LocalDateTime opensAt;
+    private LocalDateTime dueAt;
 
     @Column(nullable = false, length = 16)
     private String status = STARTED;
