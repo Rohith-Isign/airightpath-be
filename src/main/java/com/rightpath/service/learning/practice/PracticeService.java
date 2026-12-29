@@ -41,6 +41,7 @@ import com.rightpath.dto.learning.PracticeDtos.ItemView;
 import com.rightpath.dto.learning.PracticeDtos.McqAnswerResult;
 import com.rightpath.dto.learning.PracticeDtos.MistakeView;
 import com.rightpath.dto.learning.PracticeDtos.McqView;
+import com.rightpath.dto.learning.PracticeDtos.PracticeRecordRow;
 import com.rightpath.dto.learning.PracticeDtos.PracticeStats;
 import com.rightpath.dto.learning.PracticeDtos.SampleView;
 import com.rightpath.dto.learning.PracticeDtos.StreakView;
@@ -894,6 +895,32 @@ public class PracticeService {
                             s == null ? i.getSubjectKey() : s.title(), i.getTopicKey(), topicTitle);
                 })
                 .toList();
+    }
+
+    // ── Admin: a candidate's record (the controller checks the permission) ─
+
+    /** Every practice question the candidate has answered or tried, by subject and chapter. */
+    @Transactional(readOnly = true)
+    public List<PracticeRecordRow> recordForAdmin(String email) {
+        return items.findByCandidateEmailIgnoreCase(email).stream()
+                .filter(i -> !PracticeItem.NOT_STARTED.equals(i.getStatus()) || i.getLastCode() != null)
+                .sorted(Comparator.comparing(PracticeItem::getSubjectKey).thenComparing(PracticeItem::getTopicKey)
+                        .thenComparingInt(PracticeItem::getPosition))
+                .map(i -> {
+                    Subject s = PracticeCatalog.subject(i.getSubjectKey()).orElse(null);
+                    String topicTitle = s == null ? i.getTopicKey()
+                            : s.topic(i.getTopicKey()).map(Topic::title).orElse(i.getTopicKey());
+                    return new PracticeRecordRow(i.getItemKey(), i.getSubjectKey(),
+                            s == null ? i.getSubjectKey() : s.title(), topicTitle, i.getKind(), i.getTitle(),
+                            i.getDifficulty(), i.getStatus(), i.getAttempts(), i.getSolvedAt());
+                })
+                .toList();
+    }
+
+    /** One question as the candidate left it: the option they chose, or the code they wrote. */
+    @Transactional(readOnly = true)
+    public ItemView itemForAdmin(String email, String itemId) {
+        return view(own(email, itemId), email);
     }
 
     public McqAnswerResult answerMcq(String email, String itemId, int selectedIndex) {

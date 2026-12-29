@@ -68,6 +68,18 @@ public class LearningCodingAttempt {
     private LocalDateTime opensAt;
     private LocalDateTime dueAt;
 
+    /** Practice on one topic: a CodingTopic name. Null for the overall mix, and for assigned tests. */
+    @Column(length = 30)
+    private String topic;
+
+    /** Practice taken again: the key of its first try, whose questions this one repeats. Null on a first try. */
+    @Column(name = "retry_of", length = 36)
+    private String retryOf;
+
+    /** 2 for the first retry, and so on; null on a first try. */
+    @Column(name = "try_no")
+    private Integer tryNo;
+
     @Column(nullable = false, length = 16)
     private String status = STARTED;
 
@@ -104,4 +116,14 @@ public class LearningCodingAttempt {
     /** When the paper was opened; the deadline is this plus the duration. */
     private LocalDateTime startedAt;
     private LocalDateTime submittedAt;
+
+    /** Every try on the same questions shares this. */
+    public String rootKey() {
+        return retryOf == null ? attemptKey : retryOf;
+    }
+
+    /** Every test case of every question passed. */
+    public boolean complete() {
+        return SUBMITTED.equals(status) && testsTotal != null && testsTotal > 0 && testsTotal.equals(testsPassed);
+    }
 }

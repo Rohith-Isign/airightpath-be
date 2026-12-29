@@ -50,6 +50,7 @@ import com.rightpath.service.impl.CodeExecutionEngine.ExecutionReport;
 import com.rightpath.service.impl.CodeExecutionEngine.RunCase;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.practice.CodingQuestionSupply;
+import com.rightpath.service.learning.practice.CodingTopic;
 import com.rightpath.util.BusinessSchedule;
 
 /** Which questions a learning coding test asks, when one may be taken, and how it is graded. */
@@ -104,7 +105,7 @@ class LearningCodingTestServiceTest {
 
     private Set<Long> ids(int count) {
         Set<Long> out = new HashSet<>();
-        service.pick(ME, "JOB", count).forEach(i -> out.add(i.getId()));
+        service.pick(ME, "JOB", count, null).forEach(i -> out.add(i.getId()));
         return out;
     }
 
@@ -126,7 +127,7 @@ class LearningCodingTestServiceTest {
     }
 
     private void runnerPasses(int ok) {
-        when(engine.execute(anyString(), anyString(), any())).thenAnswer(i -> {
+        org.mockito.Mockito.doAnswer(i -> {
             List<RunCase> cases = i.getArgument(2);
             List<CaseOutcome> out = new ArrayList<>();
             for (int n = 0; n < cases.size(); n++) {
@@ -134,7 +135,7 @@ class LearningCodingTestServiceTest {
                         n < ok ? ExecutionStatus.PASSED : ExecutionStatus.WRONG_ANSWER, "", null, 1));
             }
             return new ExecutionReport(out.get(out.size() - 1).status(), null, out, 1);
-        });
+        }).when(engine).execute(anyString(), anyString(), any());
     }
 
     @Test
@@ -166,14 +167,14 @@ class LearningCodingTestServiceTest {
         List<QuestionBankItem> stored = new ArrayList<>();
         when(bank.findByAssessmentType(AssessmentType.CODING)).thenAnswer(i -> List.copyOf(stored));
         org.mockito.Mockito.doAnswer(i -> stored.addAll(List.of(item(1, "JOB"), item(2, "JOB"))))
-                .when(supply).write(eq("JOB"), any(), eq(2), any());
-        assertEquals(2, service.start(ME, "JOB", "PRACTICE").questionCount());
+                .when(supply).write(eq("JOB"), any(), eq(2), any(), any());
+        assertEquals(2, service.start(ME, "JOB", "PRACTICE", null).questionCount());
     }
 
     @Test
     void theAiIsNotUsedWhileSavedQuestionsAreLeft() {
         bankHas(item(1, "JOB"), item(2, "OTHER"));
-        service.start(ME, "JOB", "PRACTICE");
+        service.start(ME, "JOB", "PRACTICE", null);
         org.mockito.Mockito.verifyNoInteractions(supply);
     }
 
@@ -183,7 +184,7 @@ class LearningCodingTestServiceTest {
         LearningCodingAttempt a = attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.SUBMITTED, NOW);
         a.setScore(100);
         saved.add(a);
-        var refused = assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "PRACTICE"));
+        var refused = assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "PRACTICE", null));
         assertTrue(refused.getReason().contains("completed every practice question"));
         var summary = service.summary(ME, "JOB");
         assertEquals(0, summary.practiceLeft());
@@ -219,12 +220,12 @@ class LearningCodingTestServiceTest {
     @Test
     void weeklyAndFinalTestsOpenOnlyWhenTheAdminAssignsThem() {
         keepSaved();
-        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY", null));
         service.assign(ME, request("WEEKLY", 6, null, null), "admin@x");
-        var test = service.start(ME, "JOB", "WEEKLY");
+        var test = service.start(ME, "JOB", "WEEKLY", null);
         assertEquals(6, test.questionCount());
         assertEquals(150, test.durationMinutes());
-        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "FINAL"));
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "FINAL", null));
     }
 
     @Test
@@ -241,12 +242,12 @@ class LearningCodingTestServiceTest {
         keepSaved();
         service.assign(ME, request("WEEKLY", 6, NOW.plusHours(1), NOW.plusDays(1)), "a");
         assertEquals("SCHEDULED", service.assigned(ME).get(0).state());
-        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY", null));
         when(schedule.now()).thenReturn(NOW.plusHours(2));
-        assertEquals("STARTED", service.start(ME, "JOB", "WEEKLY").status());
+        assertEquals("STARTED", service.start(ME, "JOB", "WEEKLY", null).status());
         when(schedule.now()).thenReturn(NOW.plusDays(2));
         assertEquals("MISSED", service.assigned(ME).get(0).state());
-        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY", null));
     }
 
     @Test
@@ -262,7 +263,7 @@ class LearningCodingTestServiceTest {
     @Test
     void anUnfinishedPaperIsHandedBackNotRedrawn() {
         saved.add(attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED, null));
-        assertEquals("k", service.start(ME, "JOB", "PRACTICE").id());
+        assertEquals("k", service.start(ME, "JOB", "PRACTICE", null).id());
         verify(bank, never()).findByAssessmentType(any());
     }
 
@@ -298,6 +299,66 @@ class LearningCodingTestServiceTest {
         assertEquals(1, result.questions().get(0).testsPassed());
         assertEquals(null, result.questions().get(1).code());
         assertThrows(ResponseStatusException.class, () -> service.result("other@example.com", "k"));
+    }
+
+    @Test
+    void practiceIsTakenAgainWithItsCodeUntilEveryTestCasePasses() {
+        keepSaved();
+        saved.add(attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED, NOW.minusMinutes(5)));
+        runnerPasses(1);
+        service.submit(ME, "k", new SubmitRequest(
+                List.of(new Answer(1, "java", "half"), new Answer(2, "java", "half")), null, 0));
+        assertTrue(service.result(ME, "k").canRetry());
+        assertEquals(1, service.summary(ME, "JOB").toRetry().size());
+
+        var again = service.retry(ME, "k");
+        assertEquals(2, again.tryNo());
+        assertEquals(again.id(), service.retry(ME, "k").id(), "an open retry is handed back");
+        LearningCodingAttempt second = saved.get(1);
+        when(attempts.findByAttemptKeyAndCandidateEmailIgnoreCase(again.id(), ME)).thenReturn(Optional.of(second));
+        assertEquals("half", service.begin(ME, again.id()).answers().get(0).code());
+        runnerPasses(2);
+        assertTrue(service.submit(ME, again.id(), new SubmitRequest(List.of(), null, 0)).complete());
+
+        var result = service.result(ME, again.id());
+        assertEquals(List.of(50, 100), result.tries().stream().map(x -> x.score()).toList());
+        assertFalse(result.canRetry());
+        assertThrows(ResponseStatusException.class, () -> service.retry(ME, "k"));
+        var summary = service.summary(ME, "JOB");
+        assertTrue(summary.toRetry().isEmpty());
+        assertEquals(1, summary.practice().get(0).completed());
+        assertEquals(50, summary.practice().get(0).firstScore());
+        assertEquals(100, summary.practice().get(0).bestScore());
+        assertEquals(2, summary.practiceDone(), "a retry is not two more questions");
+    }
+
+    @Test
+    void anAssignedTestCannotBeTakenAgain() {
+        attempt(LearningCodingAttempt.KIND_WEEKLY, LearningCodingAttempt.SUBMITTED, NOW);
+        assertThrows(ResponseStatusException.class, () -> service.retry(ME, "k"));
+    }
+
+    @Test
+    void practiceOnATopicAsksOnlyThatTopic() {
+        QuestionBankItem loops = item(1, "JOB");
+        loops.setContent(loops.getContent().replace("P1", "Factorial of N"));
+        QuestionBankItem strings = item(2, "JOB");
+        strings.setContent(strings.getContent().replace("P2", "Count vowels in a string"));
+        bankHas(loops, strings, item(3, "JOB"));
+        assertEquals(List.of(1L), service.pick(ME, "JOB", 5, CodingTopic.LOOPS).stream().map(i -> i.getId()).toList());
+        assertEquals("Loops", service.start(ME, "JOB", "PRACTICE", "LOOPS").topic());
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "PRACTICE", "NOPE"));
+    }
+
+    @Test
+    void topicsAreReadFromTheWording() {
+        assertEquals(CodingTopic.IF_ELSE, CodingTopic.of(null, "Leap Year Check", ""));
+        assertEquals(CodingTopic.IF_ELSE, CodingTopic.of(null, "Largest of three numbers", ""));
+        assertEquals(CodingTopic.LOOPS, CodingTopic.of(null, "Palindrome Number", ""));
+        assertEquals(CodingTopic.ARRAYS, CodingTopic.of(null, "Second Largest", "Given an array of N integers, print an element of the array or the string NONE"));
+        assertEquals(CodingTopic.STRINGS, CodingTopic.of("STRINGS", "Array of names", ""));
+        assertEquals(CodingTopic.COLLECTIONS, CodingTopic.of(null, "Valid Parentheses", "Given a string"));
+        assertEquals(null, CodingTopic.of(null, "P1", ""));
     }
 
     @Test

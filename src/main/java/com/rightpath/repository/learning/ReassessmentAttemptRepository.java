@@ -12,6 +12,8 @@ public interface ReassessmentAttemptRepository extends JpaRepository<Reassessmen
     Optional<ReassessmentAttempt> findByAttemptKeyAndCandidateEmailIgnoreCase(String attemptKey,
             String candidateEmail);
 
+    List<ReassessmentAttempt> findByCandidateEmailIgnoreCaseAndStatus(String candidateEmail, String status);
+
     List<ReassessmentAttempt> findByCandidateEmailIgnoreCaseAndJobPrefixAndStatusOrderBySubmittedAtDesc(
             String candidateEmail, String jobPrefix, String status);
 }

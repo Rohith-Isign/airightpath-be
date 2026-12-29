@@ -1,6 +1,7 @@
 package com.rightpath.dto.learning;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -81,6 +82,11 @@ public final class PracticeDtos {
     }
 
     public record ItemSummary(String id, String kind, String title, String difficulty, String status, int position) {
+    }
+
+    /** Admin → candidate profile: one practice question the candidate has answered. */
+    public record PracticeRecordRow(String id, String subjectKey, String subjectTitle, String topicTitle, String kind,
+            String title, String difficulty, String status, int attempts, LocalDateTime solvedAt) {
     }
 
     // ── One question ──────────────────────────────────────────────────────

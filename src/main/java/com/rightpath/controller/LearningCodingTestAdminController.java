@@ -21,6 +21,7 @@ import org.springframework.web.util.HtmlUtils;
 import com.rightpath.dto.learning.CodingTestDtos.AssignRequest;
 import com.rightpath.dto.learning.CodingTestDtos.AssignResult;
 import com.rightpath.dto.learning.CodingTestDtos.AssignedTest;
+import com.rightpath.dto.learning.CodingTestDtos.ResultView;
 import com.rightpath.service.EmailService;
 import com.rightpath.service.learning.coding.LearningCodingTestService;
 import com.rightpath.util.BusinessSchedule;
@@ -56,6 +57,12 @@ public class LearningCodingTestAdminController {
             Authentication auth) {
         AssignedTest assigned = tests.assign(candidateEmail, request, auth.getName());
         return new AssignResult(assigned, tell(candidateEmail, assigned));
+    }
+
+    /** One finished test: questions, the candidate's code and the marks. */
+    @GetMapping("/{id}/result")
+    public ResultView result(@PathVariable String id) {
+        return tests.resultForAdmin(id);
     }
 
     @DeleteMapping("/{id}")

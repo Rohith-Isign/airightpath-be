@@ -190,6 +190,17 @@ public class CommunicationService {
                 .limit(50).map(CommunicationService::summary).toList();
     }
 
+    /** Submitted exercises for the admin's candidate profile; the controller checks the permission. */
+    public List<AttemptSummary> historyForAdmin(String email) {
+        return attempts.findByCandidateEmailIgnoreCaseOrderByCreatedAtDesc(email).stream()
+                .filter(a -> CommunicationAttempt.SUBMITTED.equals(a.getStatus()))
+                .limit(200).map(CommunicationService::summary).toList();
+    }
+
+    public AttemptView attemptForAdmin(String email, String id) {
+        return view(find(email, id));
+    }
+
     // ── Start an exercise ─────────────────────────────────────────────────
 
     public AttemptView start(String email, StartRequest request) {

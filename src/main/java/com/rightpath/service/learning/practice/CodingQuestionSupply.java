@@ -59,27 +59,35 @@ public class CodingQuestionSupply {
     }
 
     /** Problems the practice hub wrote for other candidates. */
-    public void reuse(String email, String job, List<String> skills) {
+    public void reuse(String email, String job, List<String> skills, CodingTopic topic) {
         ArrayNode paper = json.createArrayNode();
-        for (Subject s : subjects(skills)) {
+        // On one topic, any language's problems will do: they read input and print output.
+        Set<Subject> from = topic == null ? subjects(skills)
+                : new LinkedHashSet<>(PracticeCatalog.SUBJECTS.stream().filter(Subject::hasCoding).toList());
+        for (Subject s : from) {
             List<PracticeItem> found = new ArrayList<>(
                     items.findTop200ByKindAndSubjectKeyOrderByIdDesc(PracticeItem.CODING, s.key()));
             // The candidate's own are left out: they may have solved them already.
-            found.removeIf(i -> email.equalsIgnoreCase(i.getCandidateEmail()));
+            found.removeIf(i -> email.equalsIgnoreCase(i.getCandidateEmail())
+                    || topic != null && !topic.covers(i.getTopicKey()));
             Collections.shuffle(found);
             for (PracticeItem i : found) {
                 if (paper.size() >= REUSE_LIMIT) {
                     break;
                 }
                 paper.add(question(i.getTitle(), i.getDifficulty(), ai.fromJson(i.getContentJson(), CodingContent.class),
-                        ai.fromJson(i.getAnswerJson(), CodingAnswer.class)));
+                        ai.fromJson(i.getAnswerJson(), CodingAnswer.class), CodingTopic.ofChapter(i.getTopicKey())));
             }
         }
         keep(job, paper);
     }
 
-    /** Writes new problems until there are {@code needed}, or the calls run out. Can take a few minutes. */
-    public void write(String job, List<String> skills, int needed, List<String> knownTitles) {
+    /**
+     * Writes new problems until there are {@code needed}, or the calls run out. Can take a few minutes.
+     *
+     * @param topic null for any topic of the job's subjects
+     */
+    public void write(String job, List<String> skills, int needed, List<String> knownTitles, CodingTopic topic) {
         List<Subject> subjects = new ArrayList<>(subjects(skills));
         Collections.shuffle(subjects);
         int added = 0;
@@ -87,18 +95,20 @@ public class CodingQuestionSupply {
             Subject s = subjects.get(call % subjects.size());
             List<Topic> topics = s.topics().stream().filter(t -> !PracticeGenerator.THEORY_ONLY.contains(t.key()))
                     .toList();
-            Topic topic = topics.get(ThreadLocalRandom.current().nextInt(topics.size()));
+            Topic chapter = topic != null ? topic.asChapter()
+                    : topics.get(ThreadLocalRandom.current().nextInt(topics.size()));
             try {
                 ArrayNode paper = json.createArrayNode();
-                for (Draft d : generator.generate(s, topic, 1, knownTitles)) {
+                for (Draft d : generator.generate(s, chapter, 1, knownTitles)) {
                     if (PracticeItem.CODING.equals(d.kind())) {
                         paper.add(question(d.title(), d.difficulty(), (CodingContent) d.content(),
-                                (CodingAnswer) d.answer()));
+                                (CodingAnswer) d.answer(),
+                                topic != null ? topic : CodingTopic.ofChapter(chapter.key())));
                     }
                 }
                 added += keep(job, paper);
             } catch (RuntimeException e) {
-                log.warn("Could not write coding questions on {}/{} for {}: {}", s.key(), topic.key(), job,
+                log.warn("Could not write coding questions on {}/{} for {}: {}", s.key(), chapter.key(), job,
                         e.getMessage());
             }
         }
@@ -124,7 +134,8 @@ public class CodingQuestionSupply {
     }
 
     /** A practice problem in the shape of an L1 coding question. */
-    private ObjectNode question(String title, String difficulty, CodingContent c, CodingAnswer a) {
+    private ObjectNode question(String title, String difficulty, CodingContent c, CodingAnswer a,
+            CodingTopic topic) {
         StringBuilder text = new StringBuilder(c.statement());
         section(text, "Input format", c.inputFormat());
         section(text, "Output format", c.outputFormat());
@@ -133,6 +144,9 @@ public class CodingQuestionSupply {
         q.put("title", title);
         q.put("description", text.toString());
         q.put("Difficulty", difficulty);
+        if (topic != null) {
+            q.put("topic", topic.name());
+        }
         ArrayNode cases = q.putArray("testCases");
         c.samples().forEach(s -> cases.addObject().put("input", s.input()).put("expectedOutput", s.output()));
         a.tests().forEach(t -> cases.addObject().put("input", t.input()).put("expectedOutput", t.output()));

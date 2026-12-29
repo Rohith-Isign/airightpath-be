@@ -10,10 +10,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +36,7 @@ import com.rightpath.dto.learning.CodingTestDtos.AssignRequest;
 import com.rightpath.dto.learning.CodingTestDtos.AssignedTest;
 import com.rightpath.dto.learning.CodingTestDtos.AttemptView;
 import com.rightpath.dto.learning.CodingTestDtos.PaperView;
+import com.rightpath.dto.learning.CodingTestDtos.PracticeProgress;
 import com.rightpath.dto.learning.CodingTestDtos.QuestionReview;
 import com.rightpath.dto.learning.CodingTestDtos.ResultView;
 import com.rightpath.dto.learning.CodingTestDtos.RunRequest;
@@ -59,6 +62,7 @@ import com.rightpath.service.impl.CodeExecutionEngine.ExecutionReport;
 import com.rightpath.service.impl.CodeExecutionEngine.RunCase;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.practice.CodingQuestionSupply;
+import com.rightpath.service.learning.practice.CodingTopic;
 import com.rightpath.util.BusinessSchedule;
 
 /**
@@ -160,7 +164,7 @@ public class LearningCodingTestService {
      * Practice: picks a paper, or hands back the unfinished one. Weekly and final: the test the admin assigned.
      * The questions are sent by {@link #begin}.
      */
-    public AttemptView start(String email, String jobPrefix, String rawKind) {
+    public AttemptView start(String email, String jobPrefix, String rawKind, String rawTopic) {
         String kind = kindOf(rawKind);
         if (!LearningCodingAttempt.KIND_PRACTICE.equals(kind)) {
             entitlements.require(email, LearningTier.LEARN);
@@ -172,18 +176,31 @@ public class LearningCodingTestService {
             requireOpened(open);
             return view(open);
         }
+        CodingTopic topic = CodingTopic.named(rawTopic);
+        if (topic == null && rawTopic != null && !rawTopic.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown practice topic.");
+        }
+        String topicName = topic == null ? null : topic.name();
         String job = requireJob(email, jobPrefix);
         List<LearningCodingAttempt> history = history(email, job);
+        LearningCodingAttempt running = running(history);
+        if (running != null) {
+            return view(running);
+        }
         // Handed back, not redrawn, so leaving the page cannot be used to fish for easier questions.
         for (LearningCodingAttempt a : history) {
-            if (a.getKind().equals(kind) && LearningCodingAttempt.STARTED.equals(a.getStatus())) {
+            if (a.getKind().equals(kind) && LearningCodingAttempt.STARTED.equals(a.getStatus())
+                    && a.getRetryOf() == null && Objects.equals(topicName, a.getTopic())) {
                 return view(a);
             }
         }
 
-        List<QuestionBankItem> picked = pickOrAdd(email, job, history);
+        List<QuestionBankItem> picked = pickOrAdd(email, job, history, topic);
         if (picked.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, practiceDone(history) > 0
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, topic != null
+                    ? "There are no new questions on " + topic.title()
+                            + " just now. Try another topic, or come back tomorrow."
+                    : practiceDone(history) > 0
                     ? "You have completed every practice question for now. Please try again tomorrow for new ones."
                     : "We could not prepare practice questions just now. Please try again in a few minutes.");
         }
@@ -199,11 +216,66 @@ public class LearningCodingTestService {
         a.setCandidateEmail(email);
         a.setJobPrefix(job);
         a.setKind(kind);
+        a.setTopic(topicName);
         a.setQuestionsJson(paper.toString());
         a.setBankIdsJson(write(picked.stream().map(QuestionBankItem::getId).toList()));
         a.setDurationMinutes(durationMinutes(paper.size()));
         a.setCreatedAt(schedule.now());
         return view(attempts.save(a));
+    }
+
+    /** The practice test whose clock is running; null when there is none. */
+    private static LearningCodingAttempt running(List<LearningCodingAttempt> history) {
+        return history.stream().filter(a -> LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind())
+                && LearningCodingAttempt.STARTED.equals(a.getStatus()) && a.getStartedAt() != null)
+                .findFirst().orElse(null);
+    }
+
+    /** Practice is for learning: the same questions again, starting from the last code, until all test cases pass. */
+    public AttemptView retry(String email, String key) {
+        LearningCodingAttempt a = own(email, key);
+        if (!LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only practice can be taken again.");
+        }
+        List<LearningCodingAttempt> history = history(email, a.getJobPrefix());
+        List<LearningCodingAttempt> tries = tries(history, a.rootKey());
+        if (tries.stream().anyMatch(LearningCodingAttempt::complete)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "You have already completed this practice.");
+        }
+        for (LearningCodingAttempt t : tries) {
+            if (LearningCodingAttempt.STARTED.equals(t.getStatus())) {
+                return view(t);
+            }
+        }
+        if (running(history) != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "You have another practice test running. Finish it first.");
+        }
+        LearningCodingAttempt last = tries.get(tries.size() - 1);
+        LearningCodingAttempt next = new LearningCodingAttempt();
+        next.setAttemptKey(UUID.randomUUID().toString());
+        next.setCandidateEmail(last.getCandidateEmail());
+        next.setJobPrefix(last.getJobPrefix());
+        next.setKind(last.getKind());
+        next.setTopic(last.getTopic());
+        next.setRetryOf(last.rootKey());
+        next.setTryNo(tries.size() + 1);
+        next.setQuestionsJson(last.getQuestionsJson());
+        next.setBankIdsJson(last.getBankIdsJson());
+        next.setAnswersJson(last.getAnswersJson());
+        next.setDurationMinutes(last.getDurationMinutes());
+        next.setCreatedAt(schedule.now());
+        return view(attempts.save(next));
+    }
+
+    /** Every try on one practice set, oldest first. */
+    private static List<LearningCodingAttempt> tries(List<LearningCodingAttempt> rows, String rootKey) {
+        return rows.stream().filter(t -> rootKey.equals(t.rootKey()))
+                .sorted(Comparator.comparingInt(LearningCodingTestService::tryNo)).toList();
+    }
+
+    private static int tryNo(LearningCodingAttempt a) {
+        return a.getTryNo() == null ? 1 : a.getTryNo();
     }
 
     /** Opens the paper. The clock starts on the first call only, so a reload does not add time. */
@@ -222,7 +294,7 @@ public class LearningCodingTestService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This test has already ended.");
         }
         long left = Math.max(0, Duration.between(schedule.now(), deadline(a)).toSeconds());
-        return new PaperView(view(a), a.getQuestionsJson(), left);
+        return new PaperView(view(a), a.getQuestionsJson(), left, List.copyOf(readAnswers(a).values()));
     }
 
     private void requireOpened(LearningCodingAttempt a) {
@@ -245,8 +317,9 @@ public class LearningCodingTestService {
     }
 
     /** A practice paper; when the bank has too few left for this candidate, more are added to it first. */
-    private List<QuestionBankItem> pickOrAdd(String email, String job, List<LearningCodingAttempt> history) {
-        List<QuestionBankItem> picked = pick(email, job, PRACTICE_QUESTIONS);
+    private List<QuestionBankItem> pickOrAdd(String email, String job, List<LearningCodingAttempt> history,
+            CodingTopic topic) {
+        List<QuestionBankItem> picked = pick(email, job, PRACTICE_QUESTIONS, topic);
         if (picked.size() == PRACTICE_QUESTIONS) {
             return picked;
         }
@@ -255,25 +328,31 @@ public class LearningCodingTestService {
                 .map(p -> topics.findByPlanIdOrderByPositionAsc(p.getId()).stream().map(t -> t.getSkillName())
                         .filter(java.util.Objects::nonNull).distinct().toList())
                 .orElse(List.of());
-        supply.reuse(email, job, skills);
-        picked = pick(email, job, PRACTICE_QUESTIONS);
+        supply.reuse(email, job, skills, topic);
+        picked = pick(email, job, PRACTICE_QUESTIONS, topic);
 
         LocalDateTime dayAgo = schedule.now().minusDays(1);
         long today = history.stream().filter(a -> LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind())
-                && a.getCreatedAt().isAfter(dayAgo)).count();
+                && a.getRetryOf() == null && a.getCreatedAt().isAfter(dayAgo)).count();
         if (picked.size() < PRACTICE_QUESTIONS && today < WRITTEN_PER_DAY) {
             List<String> titles = bank.findByAssessmentType(AssessmentType.CODING).stream()
                     .filter(i -> job.equalsIgnoreCase(i.getJobPrefix()))
                     .map(i -> parse(i.getContent()).path("title").asText("")).filter(t -> !t.isBlank()).toList();
-            supply.write(job, skills, PRACTICE_QUESTIONS - picked.size(), titles);
-            picked = pick(email, job, PRACTICE_QUESTIONS);
+            supply.write(job, skills, PRACTICE_QUESTIONS - picked.size(), titles, topic);
+            picked = pick(email, job, PRACTICE_QUESTIONS, topic);
         }
         return picked;
     }
 
-    List<QuestionBankItem> pick(String email, String job, int count) {
-        List<QuestionBankItem> left = unpractised(email, job);
-        return left.subList(0, Math.min(count, left.size()));
+    /** @param topic null for the overall mix */
+    List<QuestionBankItem> pick(String email, String job, int count, CodingTopic topic) {
+        return unpractised(email, job).stream().filter(i -> topic == null || topic == topicOf(i)).limit(count).toList();
+    }
+
+    private CodingTopic topicOf(QuestionBankItem item) {
+        JsonNode q = parse(item.getContent());
+        return CodingTopic.of(text(q.path("topic")), text(q.path("title")),
+                text(q.path("question")) + " " + text(q.path("description")));
     }
 
     /** Brings papers from storage into the bank, in the background, when practice has run dry. */
@@ -319,7 +398,7 @@ public class LearningCodingTestService {
     }
 
     private int practiceDone(List<LearningCodingAttempt> history) {
-        return done(history, LearningCodingAttempt.KIND_PRACTICE).stream()
+        return done(history, LearningCodingAttempt.KIND_PRACTICE).stream().filter(a -> a.getRetryOf() == null)
                 .mapToInt(a -> parse(a.getQuestionsJson()).size()).sum();
     }
 
@@ -481,18 +560,52 @@ public class LearningCodingTestService {
         List<LearningCodingAttempt> history = history(email, job);
         List<LearningCodingAttempt> practice = done(history, LearningCodingAttempt.KIND_PRACTICE);
         List<LearningCodingAttempt> weekly = done(history, LearningCodingAttempt.KIND_WEEKLY);
-        int left = unpractised(email, job).size();
+        List<QuestionBankItem> unasked = unpractised(email, job);
+        int left = unasked.size();
         if (left == 0) {
             syncBank();
         }
+        Map<CodingTopic, Integer> leftByTopic = new HashMap<>();
+        for (QuestionBankItem i : unasked) {
+            CodingTopic t = topicOf(i);
+            if (t != null) {
+                leftByTopic.merge(t, 1, Integer::sum);
+            }
+        }
+        // One entry per practice set: its finished tries, oldest first.
+        List<List<LearningCodingAttempt>> sets = practice.stream().map(LearningCodingAttempt::rootKey).distinct()
+                .map(root -> tries(practice, root)).toList();
+        List<PracticeProgress> progress = new ArrayList<>();
+        progress.add(progress(null, "Overall mix", left, sets));
+        Stream.of(CodingTopic.values()).sorted(Comparator.comparingInt(CodingTopic::order))
+                .forEach(t -> progress.add(progress(t.name(), t.title(), leftByTopic.getOrDefault(t, 0), sets)));
+        List<AttemptView> toRetry = sets.stream()
+                .filter(tries -> tries.stream().noneMatch(LearningCodingAttempt::complete))
+                .map(tries -> view(tries.get(tries.size() - 1))).toList();
         return new Summary(job, PASS_PERCENT,
                 practice.isEmpty() ? null : view(practice.get(0)),
                 weekly.isEmpty() ? null : view(weekly.get(0)),
                 done(history, LearningCodingAttempt.KIND_FINAL).stream()
                         .max(Comparator.comparingInt(LearningCodingAttempt::getScore)).map(this::view).orElse(null),
-                viewOrNull(open(history, LearningCodingAttempt.KIND_PRACTICE)),
+                viewOrNull(running(history)),
                 viewOrNull(open(history, LearningCodingAttempt.KIND_WEEKLY)),
-                viewOrNull(open(history, LearningCodingAttempt.KIND_FINAL)), left, practiceDone(history));
+                viewOrNull(open(history, LearningCodingAttempt.KIND_FINAL)), left, practiceDone(history), progress, toRetry);
+    }
+
+    private static PracticeProgress progress(String key, String title, int left,
+            List<List<LearningCodingAttempt>> sets) {
+        List<List<LearningCodingAttempt>> mine = sets.stream()
+                .filter(tries -> Objects.equals(key, tries.get(0).getTopic())).toList();
+        if (mine.isEmpty()) {
+            return new PracticeProgress(key, title, left, 0, 0, null, null);
+        }
+        int completed = (int) mine.stream()
+                .filter(tries -> tries.stream().anyMatch(LearningCodingAttempt::complete)).count();
+        long first = Math.round(mine.stream().mapToInt(tries -> tries.get(0).getScore()).average().orElse(0));
+        long best = Math.round(mine.stream()
+                .mapToInt(tries -> tries.stream().mapToInt(LearningCodingAttempt::getScore).max().orElse(0))
+                .average().orElse(0));
+        return new PracticeProgress(key, title, left, mine.size(), completed, (int) first, (int) best);
     }
 
     private static List<LearningCodingAttempt> done(List<LearningCodingAttempt> history, String kind) {
@@ -543,7 +656,14 @@ public class LearningCodingTestService {
                     text(q.path("Difficulty")), r.path("language").asText(null), r.path("code").asText(null),
                     r.path("testsPassed").asInt(), r.path("testsTotal").asInt()));
         }
-        return new ResultView(view(a), a.getWarnings(), a.getEndReason(), questions);
+        boolean practice = LearningCodingAttempt.KIND_PRACTICE.equals(a.getKind());
+        List<LearningCodingAttempt> tries = practice
+                ? tries(done(attempts.findByCandidateEmailIgnoreCase(a.getCandidateEmail()),
+                        LearningCodingAttempt.KIND_PRACTICE), a.rootKey())
+                : List.of(a);
+        return new ResultView(view(a), a.getWarnings(), a.getEndReason(), questions,
+                tries.stream().map(this::view).toList(),
+                practice && tries.stream().noneMatch(LearningCodingAttempt::complete));
     }
 
     // ── Admin: assigning weekly and final tests ───────────────────────────
@@ -690,10 +810,11 @@ public class LearningCodingTestService {
     }
 
     private AttemptView view(LearningCodingAttempt a) {
+        CodingTopic topic = CodingTopic.named(a.getTopic());
         return new AttemptView(a.getAttemptKey(), a.getKind(), a.getJobPrefix(), a.getStatus(),
                 parse(a.getQuestionsJson()).size(), a.getDurationMinutes(), a.getScore(), a.getTestsPassed(),
                 a.getTestsTotal(), a.getPassed(), a.getCreatedAt(), a.getStartedAt(), a.getSubmittedAt(),
-                a.getOpensAt(), a.getDueAt());
+                a.getOpensAt(), a.getDueAt(), topic == null ? null : topic.title(), tryNo(a), a.complete());
     }
 
     private Map<Integer, Answer> readAnswers(LearningCodingAttempt a) {

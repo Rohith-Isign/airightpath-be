@@ -15,6 +15,8 @@ public interface LearningTopicTestRepository extends JpaRepository<LearningTopic
     List<LearningTopicTest> findByTopicKeyAndCandidateEmailIgnoreCaseOrderByCreatedAtDesc(String topicKey,
             String candidateEmail);
 
+    List<LearningTopicTest> findByCandidateEmailIgnoreCaseAndStatus(String candidateEmail, String status);
+
     List<LearningTopicTest> findByPlanIdAndCandidateEmailIgnoreCaseOrderByCreatedAtDesc(Long planId,
             String candidateEmail);
 
