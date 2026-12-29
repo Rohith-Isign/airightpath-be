@@ -1,5 +1,6 @@
 package com.rightpath.repository;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -11,4 +12,6 @@ public interface QuestionBankItemRepository extends JpaRepository<QuestionBankIt
 
 	Optional<QuestionBankItem> findByJobPrefixAndAssessmentTypeAndContentHash(String jobPrefix,
 			AssessmentType assessmentType, String contentHash);
+
+	List<QuestionBankItem> findByAssessmentType(AssessmentType assessmentType);
 }

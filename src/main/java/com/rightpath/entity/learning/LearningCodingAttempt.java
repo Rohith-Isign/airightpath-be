@@ -1,0 +1,104 @@
+package com.rightpath.entity.learning;
+
+import java.time.LocalDateTime;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+/**
+ * One proctored coding test taken on the learning platform, in the same exam
+ * screen as the L1 coding assessment.
+ *
+ * <ul>
+ *   <li>{@link #KIND_PRACTICE}: any time, a short paper to practise.</li>
+ *   <li>{@link #KIND_WEEKLY}: once per week per job ({@code weekKey}, e.g. 2026-W52).</li>
+ *   <li>{@link #KIND_FINAL}: the final coding test for the job's roadmap.</li>
+ * </ul>
+ *
+ * <p>Questions come from the job's coding question bank (questions used in
+ * earlier L1 papers), picked at random and avoiding the candidate's recent ones,
+ * so no two papers are the same. {@code questionsJson} is the paper as the exam
+ * screen reads it; {@code bankIdsJson} the bank rows it came from.</p>
+ */
+@Entity
+@Table(name = "learning_coding_attempts",
+        uniqueConstraints = @UniqueConstraint(name = "uk_learning_coding_key", columnNames = "attempt_key"),
+        indexes = @Index(name = "idx_learning_coding_email_job", columnList = "candidate_email, job_prefix"))
+@Getter
+@Setter
+@NoArgsConstructor
+public class LearningCodingAttempt {
+
+    public static final String KIND_PRACTICE = "PRACTICE";
+    public static final String KIND_WEEKLY = "WEEKLY";
+    public static final String KIND_FINAL = "FINAL";
+
+    public static final String STARTED = "STARTED";
+    public static final String SUBMITTED = "SUBMITTED";
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "attempt_key", nullable = false, length = 36)
+    private String attemptKey;
+
+    @Column(name = "candidate_email", nullable = false, length = 191)
+    private String candidateEmail;
+
+    @Column(name = "job_prefix", nullable = false, length = 100)
+    private String jobPrefix;
+
+    @Column(nullable = false, length = 16)
+    private String kind;
+
+    /** WEEKLY only: ISO week, e.g. 2026-W52. */
+    @Column(name = "week_key", length = 10)
+    private String weekKey;
+
+    @Column(nullable = false, length = 16)
+    private String status = STARTED;
+
+    @Column(name = "questions_json", columnDefinition = "LONGTEXT", nullable = false)
+    private String questionsJson;
+
+    @Column(name = "bank_ids_json", columnDefinition = "TEXT")
+    private String bankIdsJson;
+
+    @Column(name = "duration_minutes", nullable = false)
+    private int durationMinutes;
+
+    /** The code saved so far, per question; what is graded if the candidate never submits. */
+    @Column(name = "answers_json", columnDefinition = "LONGTEXT")
+    private String answersJson;
+
+    /** Per question after grading: language, code, test cases passed / total. */
+    @Column(name = "results_json", columnDefinition = "LONGTEXT")
+    private String resultsJson;
+
+    /** Proctoring warnings the exam screen counted. */
+    private Integer warnings;
+
+    private Integer score;
+    private Integer testsPassed;
+    private Integer testsTotal;
+    private Boolean passed;
+
+    /** Why the exam ended itself (time up, tab switches, ...); null when the candidate submitted. */
+    @Column(name = "end_reason", length = 300)
+    private String endReason;
+
+    private LocalDateTime createdAt;
+    /** When the paper was opened; the deadline is this plus the duration. */
+    private LocalDateTime startedAt;
+    private LocalDateTime submittedAt;
+}

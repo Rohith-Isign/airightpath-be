@@ -1,0 +1,230 @@
+package com.rightpath.service.learning.coding;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Random;
+import java.util.Set;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rightpath.dto.learning.CodingTestDtos.Answer;
+import com.rightpath.dto.learning.CodingTestDtos.SubmitRequest;
+import com.rightpath.entity.Assessment;
+import com.rightpath.entity.QuestionBankAssignment;
+import com.rightpath.entity.QuestionBankItem;
+import com.rightpath.entity.learning.LearningCodingAttempt;
+import com.rightpath.entity.learning.LearningPlan;
+import com.rightpath.enums.AssessmentType;
+import com.rightpath.enums.ExecutionStatus;
+import com.rightpath.repository.AssessmentRepository;
+import com.rightpath.repository.QuestionBankAssignmentRepository;
+import com.rightpath.repository.QuestionBankItemRepository;
+import com.rightpath.repository.learning.LearningCodingAttemptRepository;
+import com.rightpath.repository.learning.LearningPlanRepository;
+import com.rightpath.repository.learning.LearningTopicRepository;
+import com.rightpath.service.ExamSessionLock;
+import com.rightpath.service.impl.CodeExecutionEngine;
+import com.rightpath.service.impl.CodeExecutionEngine.CaseOutcome;
+import com.rightpath.service.impl.CodeExecutionEngine.ExecutionReport;
+import com.rightpath.service.impl.CodeExecutionEngine.RunCase;
+import com.rightpath.service.learning.LearningEntitlementService;
+import com.rightpath.service.learning.practice.CodingQuestionSupply;
+import com.rightpath.util.BusinessSchedule;
+
+/** Which questions a learning coding test asks, when one may be taken, and how it is graded. */
+class LearningCodingTestServiceTest {
+
+    private static final String ME = "me@example.com";
+    private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 29, 10, 0);
+
+    private final LearningCodingAttemptRepository attempts = mock(LearningCodingAttemptRepository.class);
+    private final QuestionBankItemRepository bank = mock(QuestionBankItemRepository.class);
+    private final QuestionBankAssignmentRepository assignments = mock(QuestionBankAssignmentRepository.class);
+    private final AssessmentRepository assessments = mock(AssessmentRepository.class);
+    private final LearningPlanRepository plans = mock(LearningPlanRepository.class);
+    private final CodingQuestionSupply supply = mock(CodingQuestionSupply.class);
+    private final CodeExecutionEngine engine = mock(CodeExecutionEngine.class);
+    private final BusinessSchedule schedule = mock(BusinessSchedule.class);
+    private final List<LearningCodingAttempt> saved = new ArrayList<>();
+    private LearningCodingTestService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new LearningCodingTestService(attempts, bank, assignments, assessments, plans,
+                mock(LearningTopicRepository.class), supply, mock(LearningEntitlementService.class), engine, mock(ExamSessionLock.class), schedule,
+                new ObjectMapper(), new Random(7));
+        LearningPlan plan = new LearningPlan();
+        plan.setJobPrefix("JOB");
+        lenient().when(plans.findByCandidateEmailIgnoreCaseAndJobPrefix(ME, "JOB")).thenReturn(Optional.of(plan));
+        lenient().when(schedule.now()).thenReturn(NOW);
+        lenient().when(schedule.today()).thenReturn(NOW.toLocalDate());
+        lenient().when(attempts.findByCandidateEmailIgnoreCase(ME)).thenReturn(saved);
+        lenient().when(attempts.findByCandidateEmailIgnoreCaseAndJobPrefixOrderByCreatedAtDesc(ME, "JOB"))
+                .thenReturn(saved);
+        lenient().when(attempts.save(any())).thenAnswer(i -> i.getArgument(0));
+    }
+
+    private static QuestionBankItem item(long id, String job) {
+        return QuestionBankItem.builder().id(id).jobPrefix(job).assessmentType(AssessmentType.CODING)
+                .contentHash("h" + id)
+                .content("{\"id\":\"q\",\"title\":\"P" + id
+                        + "\",\"testCases\":[{\"input\":\"1\",\"expectedOutput\":\"1\"},{\"input\":\"2\",\"expectedOutput\":\"2\"}]}")
+                .build();
+    }
+
+    private void bankHas(QuestionBankItem... items) {
+        when(bank.findByAssessmentType(AssessmentType.CODING)).thenReturn(List.of(items));
+    }
+
+    private Set<Long> ids(int count) {
+        Set<Long> out = new HashSet<>();
+        service.pick(ME, "JOB", count).forEach(i -> out.add(i.getId()));
+        return out;
+    }
+
+    private LearningCodingAttempt attempt(String kind, String status, LocalDateTime startedAt) {
+        LearningCodingAttempt a = new LearningCodingAttempt();
+        a.setAttemptKey("k");
+        a.setCandidateEmail(ME);
+        a.setJobPrefix("JOB");
+        a.setKind(kind);
+        a.setStatus(status);
+        a.setCreatedAt(NOW.minusDays(1));
+        a.setStartedAt(startedAt);
+        a.setDurationMinutes(50);
+        a.setBankIdsJson("[1,2]");
+        a.setQuestionsJson("[" + item(1, "JOB").getContent().replace("\"q\"", "1") + ","
+                + item(2, "JOB").getContent().replace("\"q\"", "2") + "]");
+        lenient().when(attempts.findByAttemptKeyAndCandidateEmailIgnoreCase("k", ME)).thenReturn(Optional.of(a));
+        return a;
+    }
+
+    private void runnerPasses(int ok) {
+        when(engine.execute(anyString(), anyString(), any())).thenAnswer(i -> {
+            List<RunCase> cases = i.getArgument(2);
+            List<CaseOutcome> out = new ArrayList<>();
+            for (int n = 0; n < cases.size(); n++) {
+                out.add(new CaseOutcome(cases.get(n),
+                        n < ok ? ExecutionStatus.PASSED : ExecutionStatus.WRONG_ANSWER, "", null, 1));
+            }
+            return new ExecutionReport(out.get(out.size() - 1).status(), null, out, 1);
+        });
+    }
+
+    @Test
+    void theNextPaperAsksDifferentQuestions() {
+        bankHas(item(1, "JOB"), item(2, "JOB"), item(3, "JOB"), item(4, "JOB"));
+        saved.add(attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.SUBMITTED, NOW));
+        assertEquals(Set.of(3L, 4L), ids(2));
+    }
+
+    @Test
+    void anL1PaperNotYetTakenIsNeverShown() {
+        bankHas(item(1, "JOB"), item(2, "JOB"));
+        when(assignments.findByCandidateEmailIgnoreCase(ME)).thenReturn(List.of(
+                QuestionBankAssignment.builder().itemId(1L).assessmentId(9L).assignedAt(NOW).build()));
+        when(assessments.findById(9L)).thenReturn(Optional.of(new Assessment()));
+        assertEquals(Set.of(2L), ids(2));
+    }
+
+    @Test
+    void anEmptyBankIsFilledInsteadOfRefusingTheTest() {
+        List<QuestionBankItem> stored = new ArrayList<>();
+        when(bank.findByAssessmentType(AssessmentType.CODING)).thenAnswer(i -> List.copyOf(stored));
+        when(supply.write(eq("JOB"), any(), eq(2), any())).thenAnswer(i -> {
+            stored.add(item(1, "JOB"));
+            stored.add(item(2, "JOB"));
+            return 2;
+        });
+        assertEquals(2, service.start(ME, "JOB", "PRACTICE").questionCount());
+    }
+
+    @Test
+    void nothingIsWrittenWhileTheBankHasUnseenQuestions() {
+        bankHas(item(1, "JOB"), item(2, "OTHER"));
+        service.start(ME, "JOB", "PRACTICE");
+        verify(supply, never()).reuse(any(), any(), any());
+        verify(supply, never()).write(any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
+    }
+
+    @Test
+    void theJobsOwnQuestionsComeFirst() {
+        bankHas(item(1, "OTHER"), item(2, "JOB"), item(3, "OTHER"), item(4, "JOB"));
+        assertEquals(Set.of(2L, 4L), ids(2));
+        assertEquals(3, ids(3).size(), "topped up from another job");
+    }
+
+    @Test
+    void theWeeklyTestIsOncePerWeek() {
+        LearningCodingAttempt a = attempt(LearningCodingAttempt.KIND_WEEKLY, LearningCodingAttempt.SUBMITTED, NOW);
+        a.setWeekKey(LearningCodingTestService.weekKey(NOW.toLocalDate()));
+        saved.add(a);
+        assertThrows(ResponseStatusException.class, () -> service.start(ME, "JOB", "WEEKLY"));
+
+        a.setWeekKey(LearningCodingTestService.weekKey(NOW.toLocalDate().minusWeeks(1)));
+        bankHas(item(5, "JOB"));
+        assertEquals("STARTED", service.start(ME, "JOB", "WEEKLY").status());
+    }
+
+    @Test
+    void weeksFollowTheIsoCalendarOverNewYear() {
+        assertEquals("2026-W53", LearningCodingTestService.weekKey(LocalDate.of(2026, 12, 29)));
+        assertEquals("2026-W53", LearningCodingTestService.weekKey(LocalDate.of(2027, 1, 1)));
+    }
+
+    @Test
+    void anUnfinishedPaperIsHandedBackNotRedrawn() {
+        saved.add(attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED, null));
+        assertEquals("k", service.start(ME, "JOB", "PRACTICE").id());
+        verify(bank, never()).findByAssessmentType(any());
+    }
+
+    @Test
+    void reloadingDoesNotAddTime() {
+        attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED, NOW.minusMinutes(20));
+        assertEquals(30 * 60, service.begin(ME, "k").secondsLeft());
+    }
+
+    @Test
+    void unansweredQuestionsScoreNothingAndTheServerRunsTheRest() {
+        attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED, NOW.minusMinutes(5));
+        runnerPasses(2);
+        var result = service.submit(ME, "k", new SubmitRequest(List.of(new Answer(1, "java", "code")), null, 0));
+        assertEquals(50, result.score());
+        assertEquals(2, result.testsPassed());
+        assertEquals(4, result.testsTotal());
+        assertFalse(result.passed());
+    }
+
+    @Test
+    void codeSentAfterTheDeadlineIsNotGraded() {
+        LearningCodingAttempt a = attempt(LearningCodingAttempt.KIND_PRACTICE, LearningCodingAttempt.STARTED,
+                NOW.minusHours(2));
+        a.setAnswersJson("[{\"questionId\":1,\"language\":\"java\",\"code\":\"saved in time\"}]");
+        runnerPasses(2);
+        var result = service.submit(ME, "k", new SubmitRequest(List.of(new Answer(2, "java", "late")), null, 0));
+        assertEquals(50, result.score());
+        verify(engine, never()).execute(eq("late"), any(), any());
+        assertTrue(a.getSubmittedAt() != null);
+    }
+}

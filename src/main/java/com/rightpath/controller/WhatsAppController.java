@@ -1,4 +1,4 @@
-gpackage com.rightpath.controller;
+package com.rightpath.controller;
 
 import java.time.LocalDateTime;
 

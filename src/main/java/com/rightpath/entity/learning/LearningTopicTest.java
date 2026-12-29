@@ -84,6 +84,10 @@ public class LearningTopicTest {
     private String answersJson;
 
     /** 0-100, null until submitted. */
+    /** FINAL only: the coding problems of the test, as JSON (practice item ids). Null on other tests. */
+    @Column(name = "coding_json", columnDefinition = "TEXT")
+    private String codingJson;
+
     private Integer score;
     private Integer correctCount;
     private int totalQuestions;

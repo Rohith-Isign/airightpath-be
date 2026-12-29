@@ -21,6 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.rightpath.dto.learning.LearningDtos.FinalCodingView;
 import com.rightpath.dto.learning.LearningDtos.TestQuestionView;
 import com.rightpath.dto.learning.LearningDtos.TopicTestScore;
 import com.rightpath.dto.learning.LearningDtos.TopicTestView;
@@ -31,6 +32,9 @@ import com.rightpath.enums.LearningTier;
 import com.rightpath.exceptions.AiServiceException;
 import com.rightpath.exceptions.ResourceNotFoundException;
 import com.rightpath.repository.learning.LearningTopicTestRepository;
+import com.rightpath.dto.learning.PracticeDtos.ItemSummary;
+import com.rightpath.service.learning.practice.PracticeService;
+import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Graded multiple-choice tests on the learning platform: the test at the end of
@@ -74,8 +78,10 @@ public class LearningTestService {
     static final int PASS_MARK = SkillGapAnalyzer.TARGET_SCORE;
     static final int TOPIC_TEST_SIZE = 10;
     /** Questions per topic in the final test; one each when the plan has many topics. */
-    static final int FINAL_PER_TOPIC = 2;
-    static final int FINAL_MAX_QUESTIONS = 20;
+    /** Questions per topic in a final test, so every topic is tested properly. */
+    static final int FINAL_PER_TOPIC = 5;
+    /** Upper bound on the whole test; with many topics each still gets at least 2. */
+    static final int FINAL_MAX_QUESTIONS = 40;
     private static final int TEST_TIMEOUT_SECONDS = 150;
     /** How many earlier questions are listed as "do not repeat"; bounds the prompt. */
     private static final int AVOID_LIMIT = 40;
@@ -87,8 +93,22 @@ public class LearningTestService {
     private final TransactionTemplate tx;
     private final Random random = new Random();
 
+    /** Up to this many coding problems in a final test, one per programming skill first. */
+    static final int FINAL_CODING_MAX = 2;
+
+    private final PracticeService practice;
+
+    /** For tests that need no coding part. */
     public LearningTestService(LearningPlanService planService, LearningEntitlementService entitlements,
             LearningTopicTestRepository testRepository, LearningAi ai, TransactionTemplate tx) {
+        this(planService, entitlements, testRepository, ai, tx, null);
+    }
+
+    @Autowired
+    public LearningTestService(LearningPlanService planService, LearningEntitlementService entitlements,
+            LearningTopicTestRepository testRepository, LearningAi ai, TransactionTemplate tx,
+            PracticeService practice) {
+        this.practice = practice;
         this.planService = planService;
         this.entitlements = entitlements;
         this.testRepository = testRepository;
@@ -226,8 +246,9 @@ public class LearningTestService {
             return toView(open, ctx.plan(), title, List.of());
         }
 
-        int perTopic = ctx.topics().size() * FINAL_PER_TOPIC > FINAL_MAX_QUESTIONS ? 1 : FINAL_PER_TOPIC;
-        List<LearningTopic> covered = ctx.topics().stream().limit(FINAL_MAX_QUESTIONS / perTopic).toList();
+        int perTopic = finalPerTopic(ctx.topics().size());
+        // Every topic of the plan is covered; none is dropped.
+        List<LearningTopic> covered = ctx.topics();
         Map<Integer, LearningTopic> byIndex = new LinkedHashMap<>();
         StringBuilder topicList = new StringBuilder();
         for (int i = 0; i < covered.size(); i++) {
@@ -253,6 +274,7 @@ public class LearningTestService {
                 """.formatted(size, ctx.plan().getJobTitle(), perTopic, topicList, avoidList(ctx.earlier()));
         JsonNode root = ai.askJson(prompt, TEST_TIMEOUT_SECONDS);
         List<StoredQuestion> questions = parseQuestions(root, byIndex, size);
+        List<CodingTask> coding = pickCoding(email, ctx.topics());
 
         return tx.execute(s -> {
             List<LearningTopicTest> now = testRepository.findByPlanIdAndKindAndCandidateEmailIgnoreCaseOrderByCreatedAtDesc(
@@ -261,8 +283,11 @@ public class LearningTestService {
             if (existing != null) {
                 return toView(existing, ctx.plan(), title, List.of());
             }
-            LearningTopicTest saved = testRepository.save(newTest(email, ctx.plan().getId(), null,
-                    LearningTopicTest.KIND_FINAL, questions));
+            LearningTopicTest fresh = newTest(email, ctx.plan().getId(), null, LearningTopicTest.KIND_FINAL, questions);
+            if (!coding.isEmpty()) {
+                fresh.setCodingJson(ai.toJson(coding));
+            }
+            LearningTopicTest saved = testRepository.save(fresh);
             log.info("Started final test {} on plan {} ({} questions) for {}", saved.getTestKey(), jobPrefix,
                     questions.size(), email);
             return toView(saved, ctx.plan(), title, List.of());
@@ -289,7 +314,8 @@ public class LearningTestService {
             test.setAnswersJson(ai.toJson(clean));
             test.setCorrectCount(marked.correct());
             test.setScore(marked.score());
-            test.setPassed(marked.score() >= PASS_MARK);
+            List<FinalCodingView> codingNow = codingViews(email, test);
+            test.setPassed(finalPassed(marked.score(), solvedCount(codingNow), codingNow.size()));
             test.setStatus(LearningTopicTest.SUBMITTED);
             test.setSubmittedAt(LocalDateTime.now());
             testRepository.save(test);
@@ -306,6 +332,82 @@ public class LearningTestService {
         LearningTopic topic = planService.ownTopic(email, test.getTopicKey());
         return toView(test, plan, topic.getTitle(),
                 testRepository.findByTopicKeyAndCandidateEmailIgnoreCaseOrderByCreatedAtDesc(topic.getTopicKey(), email));
+    }
+
+    // ── Final test: coding part ───────────────────────────────────────────
+
+    /** A coding problem as stored on a final test. */
+    record CodingTask(String itemId, String title, String skill, String subjectTitle, String difficulty) {
+    }
+
+    /**
+     * One coding problem per programming skill in the plan, up to {@link #FINAL_CODING_MAX}.
+     * A plan with no programming skill (aptitude, communication) has no coding part.
+     * Picking never fails the test: a problem that cannot be written is skipped.
+     */
+    private List<CodingTask> pickCoding(String email, List<LearningTopic> topics) {
+        if (practice == null) {
+            return List.of();
+        }
+        List<String> skills = topics.stream().map(LearningTopic::getSkillName).distinct().toList();
+        List<CodingTask> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int round = 0; round < FINAL_CODING_MAX && out.size() < FINAL_CODING_MAX; round++) {
+            for (String skill : skills) {
+                if (out.size() >= FINAL_CODING_MAX) {
+                    break;
+                }
+                try {
+                    for (ItemSummary i : practice.finalCoding(email, skill, round + 1)) {
+                        if (seen.add(i.id())) {
+                            out.add(new CodingTask(i.id(), i.title(), skill, PracticeService.subjectTitle(skill),
+                                    i.difficulty()));
+                            break;
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("No coding problem for final test skill {} ({}): {}", skill, email, e.getMessage());
+                }
+            }
+            if (out.isEmpty()) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private List<FinalCodingView> codingViews(String email, LearningTopicTest t) {
+        if (t.getCodingJson() == null || t.getCodingJson().isBlank()) {
+            return List.of();
+        }
+        List<CodingTask> tasks = ai.fromJson(t.getCodingJson(), new TypeReference<List<CodingTask>>() {
+        });
+        Map<String, String> status = practice == null ? Map.of()
+                : practice.statuses(email, tasks.stream().map(CodingTask::itemId).toList());
+        return tasks.stream().map(c -> new FinalCodingView(c.itemId(), c.title(), c.skill(), c.subjectTitle(),
+                c.difficulty(), status.getOrDefault(c.itemId(), "NOT_STARTED"))).toList();
+    }
+
+    private static int solvedCount(List<FinalCodingView> coding) {
+        return (int) coding.stream().filter(c -> "SOLVED".equals(c.status())).count();
+    }
+
+    /** Questions per topic: 5, fewer for a long plan, never under 2 so no topic is skipped. */
+    static int finalPerTopic(int topics) {
+        if (topics <= 0) {
+            return FINAL_PER_TOPIC;
+        }
+        return Math.max(2, Math.min(FINAL_PER_TOPIC, FINAL_MAX_QUESTIONS / topics));
+    }
+
+    /** At least half the coding problems, rounded up. */
+    static int codingToPass(int codingTotal) {
+        return (codingTotal + 1) / 2;
+    }
+
+    /** A final test passes with the MCQ pass mark and enough coding problems solved. */
+    static boolean finalPassed(int mcqScore, int codingSolved, int codingTotal) {
+        return mcqScore >= PASS_MARK && codingSolved >= codingToPass(codingTotal);
     }
 
     // ── Rules, kept pure so they can be tested without a database ────────
@@ -455,9 +557,11 @@ public class LearningTestService {
                     .map(LearningTopicTest::getScore).max(Integer::compare).orElse(null);
         }
         List<TopicTestScore> perTopic = submitted ? mark(questions, answers).perTopic() : List.of();
+        List<FinalCodingView> coding = codingViews(t.getCandidateEmail(), t);
         return new TopicTestView(t.getTestKey(), t.getKind(), plan.getJobPrefix(), t.getTopicKey(), title,
                 t.getStatus(), PASS_MARK, views, t.getScore(), t.getCorrectCount(), t.getTotalQuestions(),
-                t.getPassed(), previous, perTopic, t.getCreatedAt(), t.getSubmittedAt());
+                t.getPassed(), previous, perTopic, t.getCreatedAt(), t.getSubmittedAt(), coding,
+                codingToPass(coding.size()));
     }
 
     private List<String> avoidPrompts(List<LearningTopicTest> earlier) {

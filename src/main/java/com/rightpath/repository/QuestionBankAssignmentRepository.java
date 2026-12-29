@@ -33,4 +33,6 @@ public interface QuestionBankAssignmentRepository extends JpaRepository<Question
 
 		LocalDateTime getLastAssignedAt();
 	}
+
+	List<QuestionBankAssignment> findByCandidateEmailIgnoreCase(String candidateEmail);
 }

@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -455,6 +456,53 @@ public class PracticeService {
             }
         }
         return best;
+    }
+
+    // ── Final test: coding part ───────────────────────────────────────────
+
+    /**
+     * Coding problems for a final test on this skill: the candidate's unsolved
+     * ones first, then solved ones; writes the subject's first open chapter set
+     * when they have none yet. Empty for a skill with no programming subject.
+     * Each problem is verified (reference solution run on its tests) as in practice.
+     */
+    public List<ItemSummary> finalCoding(String email, String skillName, int count) {
+        Subject s = subjectFor(skillName);
+        if (s == null || !s.hasCoding() || count <= 0) {
+            return List.of();
+        }
+        List<PracticeItem> coding = codingItems(email, s);
+        if (coding.isEmpty()) {
+            List<PracticeItem> all = items.findByCandidateEmailIgnoreCaseAndSubjectKeyOrderByTopicKeyAscPositionAsc(email,
+                    s.key());
+            openTopic(email, s.key(), firstOpenTopic(s, all).key(), false);
+            coding = codingItems(email, s);
+        }
+        return coding.stream()
+                .sorted(Comparator.comparing(PracticeItem::isSolved).thenComparing(PracticeItem::getTopicKey)
+                        .thenComparingInt(PracticeItem::getPosition))
+                .limit(count).map(PracticeService::summary).toList();
+    }
+
+    private List<PracticeItem> codingItems(String email, Subject s) {
+        return items.findByCandidateEmailIgnoreCaseAndSubjectKeyOrderByTopicKeyAscPositionAsc(email, s.key()).stream()
+                .filter(i -> PracticeItem.CODING.equals(i.getKind())).toList();
+    }
+
+    /** Current status of the candidate's own practice items; missing ids are left out. */
+    @Transactional(readOnly = true)
+    public Map<String, String> statuses(String email, List<String> itemIds) {
+        Map<String, String> out = new HashMap<>();
+        for (String id : itemIds) {
+            items.findByItemKeyAndCandidateEmailIgnoreCase(id, email).ifPresent(i -> out.put(id, i.getStatus()));
+        }
+        return out;
+    }
+
+    /** The practice subject's title for a skill, or the skill itself. */
+    public static String subjectTitle(String skillName) {
+        Subject s = subjectFor(skillName);
+        return s == null ? skillName : s.title();
     }
 
     // ── Roadmap → tutorial ────────────────────────────────────────────────
