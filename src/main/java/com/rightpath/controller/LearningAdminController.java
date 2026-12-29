@@ -53,7 +53,7 @@ public class LearningAdminController {
     private final LearningUpdateService updates;
 
     public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
-            CareerService career, LearningTrackingService tracking) {
+            CareerService career, LearningTrackingService tracking, LearningUpdateService updates) {
         this.access = access;
         this.entitlements = entitlements;
         this.career = career;
