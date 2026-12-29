@@ -163,7 +163,7 @@ public class QuestionBankTracker {
 	 */
 	static String fingerprint(AssessmentType type, JsonNode question) {
 		StringBuilder text = new StringBuilder();
-		if (type == AssessmentType.CODING) {
+		if (type == AssessmentType.CODING || type == AssessmentType.CODING_EXPERT) {
 			text.append(clean(firstText(question, "title", "question"))).append('|')
 					.append(clean(firstText(question, "description")));
 		} else {

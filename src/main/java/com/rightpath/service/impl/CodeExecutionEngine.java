@@ -31,6 +31,7 @@ import com.rightpath.dto.CodeErrorInfo;
 import com.rightpath.enums.ExecutionStatus;
 import com.rightpath.exceptions.CompilerToolchainException;
 import com.rightpath.exceptions.UnsupportedLanguageException;
+import com.rightpath.util.ChildProcessEnvironment;
 
 import jakarta.annotation.PreDestroy;
 
@@ -416,7 +417,9 @@ public class CodeExecutionEngine {
         long startedAt = System.nanoTime();
         Process process;
         try {
-            ProcessBuilder builder = new ProcessBuilder(command);
+            // Fixed argv from the language table plus our own temp paths; no shell, so nothing to inject.
+            // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder
+            ProcessBuilder builder = ChildProcessEnvironment.scrub(new ProcessBuilder(command));
             builder.directory(workDir.toFile());
             builder.redirectErrorStream(true);
             process = builder.start();

@@ -7,6 +7,13 @@ FROM eclipse-temurin:21-jdk-jammy
 #
 # build-essential is what makes C/C++ work: gcc and g++ alone cannot link
 # without the libc headers and crt objects it brings.
+#
+# pipefail: without it a failed curl in "curl | bash" is hidden and the build
+# carries on with a half-installed Node.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Versions are not pinned (DL3008): jammy drops superseded package versions, so
+# pins break the build. The base image tag and a rebuild are the update path.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg \
       python3 \
@@ -30,7 +37,8 @@ WORKDIR /app
 # Rolling application logs (see logging.file in the profile ymls). Mount a volume here to keep them.
 RUN mkdir -p /app/logs && chown appuser:appuser /app/logs
 COPY --chown=appuser:appuser target/rightpath.jar rightpath.jar
-USER appuser
+# Numeric (= appuser), so Kubernetes runAsNonRoot can verify it is not root (DL3066).
+USER 1001:1001
 
 # One image serves every environment; the port comes from the active profile
 # (dev/prod 8081, stage 8082, uat 8083) and the -p mapping at run time. EXPOSE

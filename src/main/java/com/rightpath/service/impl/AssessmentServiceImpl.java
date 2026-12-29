@@ -171,16 +171,14 @@ public class AssessmentServiceImpl implements AssessmentService {
 			if (jobPrefix != null) {
 				long pending = assessmentRepository.countByCandidateEmailAndJobPrefixAndExamAttendedFalse(
 						candidateEmail, jobPrefix);
-				if (pending == 0) {
-					List<JobApplicationForCandidate> apps = jobApplicationRepository
-							.findByJobPrefixAndEmail(jobPrefix, candidateEmail);
-					for (JobApplicationForCandidate app : apps) {
-						if (app.getStatus() == ApplicationStatus.EXAM_SENT) {
-							StatusTransitionValidator.validate(app.getStatus(), ApplicationStatus.EXAM_COMPLETED);
-							app.setStatus(ApplicationStatus.EXAM_COMPLETED);
-							jobApplicationRepository.save(app);
-						}
+				List<JobApplicationForCandidate> apps = jobApplicationRepository
+						.findByJobPrefixAndEmail(jobPrefix, candidateEmail);
+				for (JobApplicationForCandidate app : apps) {
+					app.setExamCompletedStatus(examCompletedStatusFor(attempt, pending));
+					if (pending == 0) {
+						advanceToExamCompleted(app, jobPrefix, candidateEmail);
 					}
+					jobApplicationRepository.save(app);
 				}
 			}
 		} else {
@@ -329,9 +327,8 @@ public class AssessmentServiceImpl implements AssessmentService {
 			for (JobApplicationForCandidate application : applications) {
 				application.setExamCompletedStatus(examCompletedStatusFor(assessment, pending));
 
-				if (pending == 0 && application.getStatus() == ApplicationStatus.EXAM_SENT) {
-					StatusTransitionValidator.validate(application.getStatus(), ApplicationStatus.EXAM_COMPLETED);
-					application.setStatus(ApplicationStatus.EXAM_COMPLETED);
+				if (pending == 0) {
+					advanceToExamCompleted(application, jobPrefix, candidateEmail);
 				}
 
 				jobApplicationRepository.save(application);
@@ -410,10 +407,22 @@ public class AssessmentServiceImpl implements AssessmentService {
 	 * in, for a test many of them had not been set.
 	 */
 	private void sendSubmissionEmail(Assessment assessment) {
-		if (assessment.getAssessmentType() == AssessmentType.CODING) {
-			emailService.sendSuccessCodingExamAttend(assessment.getCandidateEmail(), assessment.getJobPrefix());
-		} else {
-			emailService.sendSuccessExamAttend(assessment.getCandidateEmail(), assessment.getJobPrefix());
+		// Best effort, matching assignAssessment and rescheduleAssessment: a mail server
+		// auth failure, rate limit, or outage must never roll back exam attendance or block
+		// a candidate from loading/submitting their exam with a 502.
+		try {
+			if (assessment.getAssessmentType() == AssessmentType.CODING
+					|| assessment.getAssessmentType() == AssessmentType.CODING_EXPERT) {
+				emailService.sendSuccessCodingExamAttend(assessment.getCandidateEmail(), assessment.getJobPrefix());
+			} else {
+				emailService.sendSuccessExamAttend(assessment.getCandidateEmail(), assessment.getJobPrefix());
+			}
+		} catch (RuntimeException e) {
+			if (!isMailFailure(e)) {
+				throw e;
+			}
+			logger.warn("Could not send submission email to {} for job {} (assessment {}): {}",
+					assessment.getCandidateEmail(), assessment.getJobPrefix(), assessment.getId(), rootMessage(e));
 		}
 	}
 
@@ -431,6 +440,9 @@ public class AssessmentServiceImpl implements AssessmentService {
 	private String examCompletedStatusFor(Assessment assessment, long pending) {
 		if (pending == 0) {
 			return "Exam Completed";
+		}
+		if (assessment.getAssessmentType() == AssessmentType.CODING_EXPERT) {
+			return "Expert DSA Coding Completed";
 		}
 		return assessment.getAssessmentType() == AssessmentType.CODING ? "Coding Completed" : "Aptitude Completed";
 	}
@@ -515,23 +527,31 @@ public class AssessmentServiceImpl implements AssessmentService {
 		// Read once: it is the same paper for every candidate, and what is recorded is what each was given.
 		String aptitudePaper = paperText(dto.getAptitudeQuestionPaper());
 		String codingPaper = paperText(dto.getCodingQuestionPaper());
+		String codingExpertPaper = paperText(dto.getCodingExpertQuestionPaper());
 		for (String email : dto.getCandidateEmails()) {
 			// A paper of a type the candidate was already sent, and has neither sat nor missed, is not sent
 			// again: that would hand them a second invitation for the same exam. Only once the earlier one is
 			// submitted (or its window has closed) can the same type be assigned again.
 			boolean aptitudeAlreadySent = hasOpenAssignment(jobPrefix, email, AssessmentType.APTITUDE);
 			boolean codingAlreadySent = hasOpenAssignment(jobPrefix, email, AssessmentType.CODING);
+			boolean codingExpertAlreadySent = hasOpenAssignment(jobPrefix, email, AssessmentType.CODING_EXPERT);
 			boolean sendAptitude = dto.getAptitudeQuestionPaper() != null && !dto.getAptitudeQuestionPaper().isEmpty()
 					&& !aptitudeAlreadySent;
 			boolean sendCoding = dto.getCodingQuestionPaper() != null && !dto.getCodingQuestionPaper().isEmpty()
 					&& !codingAlreadySent;
+			boolean sendCodingExpert = dto.getCodingExpertQuestionPaper() != null
+					&& !dto.getCodingExpertQuestionPaper().isEmpty()
+					&& !codingExpertAlreadySent;
 			if (aptitudeAlreadySent && dto.getAptitudeQuestionPaper() != null) {
 				report.recordSkipped(email, "Aptitude already assigned and not yet submitted");
 			}
 			if (codingAlreadySent && dto.getCodingQuestionPaper() != null) {
 				report.recordSkipped(email, "Coding already assigned and not yet submitted");
 			}
-			if (!sendAptitude && !sendCoding) {
+			if (codingExpertAlreadySent && dto.getCodingExpertQuestionPaper() != null) {
+				report.recordSkipped(email, "Expert DSA Coding already assigned and not yet submitted");
+			}
+			if (!sendAptitude && !sendCoding && !sendCodingExpert) {
 				continue;
 			}
 
@@ -589,6 +609,31 @@ public class AssessmentServiceImpl implements AssessmentService {
 				codingAssessment.setPassPercentage(passMarkOrDefault(dto.getCodingPassPercentage()));
 				assessmentRepository.save(codingAssessment);
 				trackQuestions(jobPrefix, AssessmentType.CODING, codingPaper, codingAssessment);
+			}
+
+			// Process Expert DSA Coding Assessment (single advanced DSA question, without answer key)
+			if (sendCodingExpert) {
+				Assessment expertAssessment = new Assessment();
+				expertAssessment.setAssessmentType(AssessmentType.CODING_EXPERT);
+				expertAssessment.setCandidateEmail(email);
+				expertAssessment.setUploadedBy(dto.getUploadedBy());
+				String expertFileName = jobPrefix + "_coding_expert_" + email.replace("@", "_") + "_"
+						+ System.currentTimeMillis() + ".json";
+				storageService.uploadFile(examPrefix, expertFileName, dto.getCodingExpertQuestionPaper());
+				expertAssessment.setContainerName(examPrefix);
+				expertAssessment.setFileName(expertFileName);
+				expertAssessment.setAssignedAt(LocalDateTime.now());
+				expertAssessment.setStartTime(dto.getStartTime());
+				expertAssessment.setDeadline(dto.getDeadline());
+				expertAssessment.setJobPrefix(jobPrefix);
+				expertAssessment.setAdminAcceptance(dto.isAdminAcceptance());
+				expertAssessment.setAdminComments(dto.getAdminComments());
+				expertAssessment.setMinutesPerQuestion(dto.getCodingExpertMinutesPerQuestion());
+				expertAssessment.setQuestionCount(dto.getCodingExpertQuestionCount());
+				expertAssessment.setEstimatedDurationMinutes(dto.getCodingExpertEstimatedDurationMinutes());
+				expertAssessment.setPassPercentage(passMarkOrDefault(dto.getCodingExpertPassPercentage()));
+				assessmentRepository.save(expertAssessment);
+				trackQuestions(jobPrefix, AssessmentType.CODING_EXPERT, codingExpertPaper, expertAssessment);
 			}
 
 			// Notify, then record the result. EXAM_SENT is only set once the mail has
@@ -678,6 +723,44 @@ public class AssessmentServiceImpl implements AssessmentService {
 		application.setStatus(ApplicationStatus.EXAM_SENT);
 		application.setExamLinkStatus("Exam Link Sent");
 		jobApplicationRepository.save(application);
+	}
+
+	/**
+	 * Moves an application to EXAM_COMPLETED once every assigned exam is submitted.
+	 *
+	 * <p>If an earlier email-delivery outage left the candidate at APPLIED,
+	 * SHORTLISTED, ACKNOWLEDGED, or RECONFIRMED despite sitting the exam, step
+	 * through the legal pipeline transitions so their completed attempt still moves
+	 * them out of the pre-exam bucket.</p>
+	 */
+	private void advanceToExamCompleted(JobApplicationForCandidate application, String jobPrefix, String email) {
+		ApplicationStatus status = application.getStatus();
+		if (status == null
+				|| status == ApplicationStatus.EXAM_COMPLETED
+				|| status == ApplicationStatus.INTERVIEW_SCHEDULED
+				|| status == ApplicationStatus.INTERVIEW_COMPLETED
+				|| status == ApplicationStatus.SELECTED
+				|| status == ApplicationStatus.REJECTED) {
+			return;
+		}
+		if (status == ApplicationStatus.APPLIED) {
+			StatusTransitionValidator.validate(status, ApplicationStatus.SHORTLISTED);
+			application.setStatus(ApplicationStatus.SHORTLISTED);
+			application.setShortlistStatus("Shortlisted (Direct Exam)");
+			status = ApplicationStatus.SHORTLISTED;
+		}
+		if (status == ApplicationStatus.SHORTLISTED
+				|| status == ApplicationStatus.ACKNOWLEDGED
+				|| status == ApplicationStatus.RECONFIRMED) {
+			StatusTransitionValidator.validate(status, ApplicationStatus.EXAM_SENT);
+			application.setStatus(ApplicationStatus.EXAM_SENT);
+			status = ApplicationStatus.EXAM_SENT;
+		}
+		if (status == ApplicationStatus.EXAM_SENT) {
+			StatusTransitionValidator.validate(status, ApplicationStatus.EXAM_COMPLETED);
+			application.setStatus(ApplicationStatus.EXAM_COMPLETED);
+			logger.info("Advanced {} on job {} to EXAM_COMPLETED after submitting all assessments", email, jobPrefix);
+		}
 	}
 
 	/**

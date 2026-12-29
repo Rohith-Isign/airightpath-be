@@ -6,7 +6,7 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>3.4.0</version>
+		<version>3.5.16</version>
 		<relativePath /> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>com.rightpath</groupId>
@@ -29,9 +29,28 @@
 	</scm>
 	<properties>
 		<shedlock.version>5.16.0</shedlock.version>
+		<!-- 3.2.2+ fixes the PDF-parser XXE (CVSS 10) in 2.9.x -->
+		<tika.version>3.4.0</tika.version>
+		<!-- Security patch overrides for libraries Spring Boot manages. Same minor line as Boot 3.5 ships,
+		     newer patch. Remove each once the Boot version you move to ships it or newer. -->
+		<tomcat.version>10.1.63</tomcat.version>
+		<netty.version>4.1.142.Final</netty.version>
+		<jackson-bom.version>2.21.10</jackson-bom.version>
+		<commons-lang3.version>3.22.0</commons-lang3.version>
+		<log4j2.version>2.25.6</log4j2.version>
 		<java.version>21</java.version>
 		<lombok.version>1.18.38</lombok.version>
 	</properties>
+	<dependencyManagement>
+		<dependencies>
+			<!-- Pulled in by twilio; 20240303 has GHSA-ghc9-756g-vrcv. Drop once twilio ships a fixed version. -->
+			<dependency>
+				<groupId>org.json</groupId>
+				<artifactId>json</artifactId>
+				<version>20260719</version>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
 	<dependencies>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -110,7 +129,6 @@
 		<dependency>
 			<groupId>org.mockito</groupId>
 			<artifactId>mockito-core</artifactId>
-			<version>5.0.0</version>
 			<scope>test</scope>
 		</dependency>
 
@@ -118,18 +136,18 @@
 		<dependency>
 			<groupId>org.apache.tika</groupId>
 			<artifactId>tika-core</artifactId>
-			<version>2.9.0</version>
+			<version>${tika.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>org.apache.tika</groupId>
 			<artifactId>tika-parsers-standard-package</artifactId>
-			<version>2.9.0</version>
+			<version>${tika.version}</version>
 		</dependency>
 
 		<dependency>
 			<groupId>org.apache.commons</groupId>
 			<artifactId>commons-text</artifactId>
-			<version>1.10.0</version>
+			<version>1.15.0</version>
 		</dependency>
 
 
@@ -185,7 +203,7 @@
 <dependency>
     <groupId>org.springdoc</groupId>
     <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-    <version>2.7.0</version>
+    <version>2.8.17</version>
 </dependency>
 
 	</dependencies>

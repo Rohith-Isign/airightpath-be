@@ -85,4 +85,22 @@ public class QuestionController {
             throw e;
         }
     }
+
+    @GetMapping("/generate-expert-coding-questions")
+    @PreAuthorize("hasAuthority('CODING_QUESTION_GENERATE')")
+    public List<CodingQuestion> generateExpertCodingQuestions(@RequestParam String jobPrefix) {
+        log.info("Received request to generate expert DSA coding question for jobPrefix={}", jobPrefix);
+        long start = System.currentTimeMillis();
+        try {
+            List<CodingQuestion> questions = openAiService.generateExpertCodingQuestions(jobPrefix);
+            log.info("Expert DSA coding question generated successfully for jobPrefix={}, count={}, took={}ms",
+                    jobPrefix, questions.size(), System.currentTimeMillis() - start);
+            keep(jobPrefix, AssessmentType.CODING_EXPERT, questions);
+            return questions;
+        } catch (Exception e) {
+            log.error("Failed to generate expert DSA coding question for jobPrefix={}, took={}ms, error={}",
+                    jobPrefix, System.currentTimeMillis() - start, e.getMessage());
+            throw e;
+        }
+    }
 }

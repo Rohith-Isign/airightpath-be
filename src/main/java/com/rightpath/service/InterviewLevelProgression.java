@@ -1051,13 +1051,13 @@ public class InterviewLevelProgression {
         String current = null;
         // A skill stays open while it still owes a coding task, whatever its share: the share used to run out first.
         if (lastAsked != null && !closed.contains(lastAsked)
-                && (questionsOn(entries, required, lastAsked) < advancedQuestionsFor(required, maxQuestions, lastAsked)
+                && (turnsOn(entries, required, lastAsked) < advancedQuestionsFor(required, maxQuestions, lastAsked)
                         || !advancedCodingOwed(entries, required, lastAsked).isEmpty())) {
             current = lastAsked;
         } else {
             for (String skill : required) {
                 if (!closed.contains(skill)
-                        && questionsOn(entries, required, skill) < advancedQuestionsFor(required, maxQuestions, skill)) {
+                        && turnsOn(entries, required, skill) < advancedQuestionsFor(required, maxQuestions, skill)) {
                     current = skill;
                     break;
                 }
@@ -1072,7 +1072,7 @@ public class InterviewLevelProgression {
         if (!owed.isEmpty()) {
             return new Expected(current, owed.get(0), true);
         }
-        int asked = questionsOn(entries, required, current);
+        int asked = turnsOn(entries, required, current);
         int share = advancedQuestionsFor(required, maxQuestions, current);
         return new Expected(current, asked < (share + 1) / 2 ? "ADVANCED" : "EXPERT", false);
     }
@@ -1120,7 +1120,7 @@ public class InterviewLevelProgression {
         java.util.Set<String> closed = closedSkills(entries, required);
         return required.stream()
                 .filter(skill -> !closed.contains(skill))
-                .filter(skill -> questionsOn(entries, required, skill) < advancedQuestionsFor(required, maxQuestions, skill)
+                .filter(skill -> turnsOn(entries, required, skill) < advancedQuestionsFor(required, maxQuestions, skill)
                         || !advancedCodingOwed(entries, required, skill).isEmpty())
                 .toList();
     }

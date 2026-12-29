@@ -44,6 +44,7 @@ public class DefaultPrompts {
     public DefaultPrompts() {
         load(PromptType.APTITUDE, null, "aptitude.txt");
         load(PromptType.CODING, null, "coding.txt");
+        load(PromptType.CODING_EXPERT, null, "coding-expert.txt");
         load(PromptType.INTERVIEW_L2_TECHNICAL, PromptStage.START, "interview-l2-start.txt");
         load(PromptType.INTERVIEW_L2_TECHNICAL, PromptStage.SUMMARY, "interview-l2-summary.txt");
         load(PromptType.INTERVIEW_L3_ADVANCED_TECHNICAL, PromptStage.START, "interview-l3-start.txt");

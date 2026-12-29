@@ -1,6 +1,7 @@
 package com.rightpath.websocket;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rightpath.util.ChildProcessEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -153,7 +154,7 @@ public class TerminalSocketHandler extends TextWebSocketHandler {
             case "java":
                 scriptFile = new File(tempDir, "Main.java");
                 Files.write(scriptFile.toPath(), script.getBytes(StandardCharsets.UTF_8));
-                Process compile = new ProcessBuilder("javac", "Main.java")
+                Process compile = ChildProcessEnvironment.scrub(new ProcessBuilder("javac", "Main.java"))
                         .directory(tempDir)
                         .redirectErrorStream(true)
                         .start();
@@ -198,7 +199,7 @@ public class TerminalSocketHandler extends TextWebSocketHandler {
                 }
 
                 String cExe = isWindows() ? "main.exe" : "main";
-                Process gcc = new ProcessBuilder("gcc", "main.c", "-o", cExe)
+                Process gcc = ChildProcessEnvironment.scrub(new ProcessBuilder("gcc", "main.c", "-o", cExe))
                         .directory(tempDir)
                         .redirectErrorStream(true)
                         .start();
@@ -233,7 +234,7 @@ public class TerminalSocketHandler extends TextWebSocketHandler {
                 }
 
                 String cppExe = isWindows() ? "main.exe" : "main";
-                Process gpp = new ProcessBuilder("g++", "main.cpp", "-o", cppExe)
+                Process gpp = ChildProcessEnvironment.scrub(new ProcessBuilder("g++", "main.cpp", "-o", cppExe))
                         .directory(tempDir)
                         .redirectErrorStream(true)
                         .start();
@@ -263,7 +264,9 @@ public class TerminalSocketHandler extends TextWebSocketHandler {
                 return;
         }
 
-        ProcessBuilder pb = new ProcessBuilder(command);
+        // Fixed argv (java/python/compiled binary) plus our own temp paths; no shell, so nothing to inject.
+        // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder
+        ProcessBuilder pb = ChildProcessEnvironment.scrub(new ProcessBuilder(command));
         pb.directory(tempDir);
         pb.redirectErrorStream(true);
         Process process = pb.start();
