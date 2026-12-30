@@ -1,4 +1,4 @@
-package com.rightpath.controller;
+		package com.rightpath.controller;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -126,32 +126,6 @@ public class AssessmentController {
 	 * @param dto AssignAssessmentDto containing assignment details
 	 * @return ResponseEntity with status and message
 	 */
-    public ResponseEntity<Map<String, Object>> assignAssessment(
-        String candidateEmails,
-        String startTime,
-        String deadline,
-        MultipartFile aptitudeQuestionPaper,
-        MultipartFile codingQuestionPaper,
-        MultipartFile aptitudeAnswerKey,
-        String uploadedBy,
-        String jobPrefix,
-        String aptitudeMinutesPerQuestion,
-        String aptitudeQuestionCount,
-        String aptitudeEstimatedDurationMinutes,
-        String codingMinutesPerQuestion,
-        String codingQuestionCount,
-        String codingEstimatedDurationMinutes
-    ) {
-        return assignAssessment(
-                candidateEmails, startTime, deadline,
-                aptitudeQuestionPaper, codingQuestionPaper, null, aptitudeAnswerKey,
-                uploadedBy, jobPrefix,
-                aptitudeMinutesPerQuestion, aptitudeQuestionCount, aptitudeEstimatedDurationMinutes,
-                codingMinutesPerQuestion, codingQuestionCount, codingEstimatedDurationMinutes,
-                null, null, null,
-                null, null, null);
-    }
-
 	@PostMapping("/assign")
 	@PreAuthorize("hasAuthority('ASSESSMENT_ASSIGN')")
     public ResponseEntity<Map<String, Object>> assignAssessment(
@@ -160,7 +134,6 @@ public class AssessmentController {
         @RequestPart("deadline") String deadline,
         @RequestPart(value = "aptitudeQuestionPaper", required = false) MultipartFile aptitudeQuestionPaper,
         @RequestPart(value = "codingQuestionPaper", required = false) MultipartFile codingQuestionPaper,
-        @RequestPart(value = "codingExpertQuestionPaper", required = false) MultipartFile codingExpertQuestionPaper,
         @RequestPart(value = "aptitudeAnswerKey", required = false) MultipartFile aptitudeAnswerKey,
         @RequestPart("uploadedBy") String uploadedBy,
         @RequestPart("jobPrefix") String jobPrefix,
@@ -169,13 +142,7 @@ public class AssessmentController {
         @RequestParam(value = "aptitudeEstimatedDurationMinutes", required = false) String aptitudeEstimatedDurationMinutes,
         @RequestParam(value = "codingMinutesPerQuestion", required = false) String codingMinutesPerQuestion,
         @RequestParam(value = "codingQuestionCount", required = false) String codingQuestionCount,
-        @RequestParam(value = "codingEstimatedDurationMinutes", required = false) String codingEstimatedDurationMinutes,
-        @RequestParam(value = "codingExpertMinutesPerQuestion", required = false) String codingExpertMinutesPerQuestion,
-        @RequestParam(value = "codingExpertQuestionCount", required = false) String codingExpertQuestionCount,
-        @RequestParam(value = "codingExpertEstimatedDurationMinutes", required = false) String codingExpertEstimatedDurationMinutes,
-        @RequestParam(value = "aptitudePassPercentage", required = false) String aptitudePassPercentage,
-        @RequestParam(value = "codingPassPercentage", required = false) String codingPassPercentage,
-        @RequestParam(value = "codingExpertPassPercentage", required = false) String codingExpertPassPercentage
+        @RequestParam(value = "codingEstimatedDurationMinutes", required = false) String codingEstimatedDurationMinutes
     ) {
         Map<String, Object> response = new HashMap<>();
 
@@ -200,7 +167,6 @@ public class AssessmentController {
         dto.setDeadline(parsedDeadline);
         dto.setAptitudeQuestionPaper(aptitudeQuestionPaper);
         dto.setCodingQuestionPaper(codingQuestionPaper);
-        dto.setCodingExpertQuestionPaper(codingExpertQuestionPaper);
         dto.setAptitudeAnswerKey(aptitudeAnswerKey);
         dto.setUploadedBy(uploadedBy);
         dto.setJobPrefix(jobPrefix);
@@ -219,14 +185,6 @@ public class AssessmentController {
             dto.setCodingQuestionCount(parseCount(codingQuestionCount, "codingQuestionCount"));
             dto.setCodingEstimatedDurationMinutes(
                     parseCount(codingEstimatedDurationMinutes, "codingEstimatedDurationMinutes"));
-            dto.setCodingExpertMinutesPerQuestion(
-                    parseMinutesPerQuestion(codingExpertMinutesPerQuestion, "codingExpertMinutesPerQuestion"));
-            dto.setCodingExpertQuestionCount(parseCount(codingExpertQuestionCount, "codingExpertQuestionCount"));
-            dto.setCodingExpertEstimatedDurationMinutes(
-                    parseCount(codingExpertEstimatedDurationMinutes, "codingExpertEstimatedDurationMinutes"));
-            dto.setAptitudePassPercentage(parseOptionalInt(aptitudePassPercentage, "aptitudePassPercentage"));
-            dto.setCodingPassPercentage(parseOptionalInt(codingPassPercentage, "codingPassPercentage"));
-            dto.setCodingExpertPassPercentage(parseOptionalInt(codingExpertPassPercentage, "codingExpertPassPercentage"));
         } catch (IllegalArgumentException e) {
             log.warn("Assign assessment rejected for job {}: {}", jobPrefix, e.getMessage());
             response.put("status", "error");
