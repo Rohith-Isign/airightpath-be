@@ -7,6 +7,7 @@ import java.util.Map;
 
 import com.rightpath.enums.LearningTier;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -486,6 +487,31 @@ public final class LearningDtos {
     }
 
     public record GrowTtsResponse(String audioBase64) {
+    }
+
+    public record GrowTaskItem(
+            @NotBlank @Size(max = 80) String id,
+            @NotBlank @Size(max = 500) String text,
+            boolean done) {
+    }
+
+    public record GrowTrackerView(
+            String topicId,
+            Long planId,
+            List<Integer> checkedObjectives,
+            List<Integer> completedSteps,
+            List<GrowTaskItem> personalTasks,
+            boolean allTasksDone,
+            boolean sessionPaused,
+            LocalDateTime updatedAt) {
+    }
+
+    public record GrowTrackerUpdateRequest(
+            List<Integer> checkedObjectives,
+            List<Integer> completedSteps,
+            List<@Valid GrowTaskItem> personalTasks,
+            Boolean allTasksDone,
+            Boolean sessionPaused) {
     }
 
     // ── Career: readiness, reassessment, support ──────────────────────────

@@ -32,6 +32,8 @@ import com.rightpath.dto.learning.LearningDtos.GeneratePlanRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowEndRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowRespondRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowStartRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowTrackerUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowTrackerView;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsResponse;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
@@ -68,6 +70,7 @@ import com.rightpath.enums.LearningTier;
 import com.rightpath.service.OpenAiStreamingService;
 import com.rightpath.service.TextToSpeechService;
 import com.rightpath.service.learning.CareerService;
+import com.rightpath.service.learning.GrowTrackerService;
 import com.rightpath.service.learning.LearnTutorService;
 import com.rightpath.service.learning.LearningDashboardService;
 import com.rightpath.service.learning.LearningEntitlementService;
@@ -106,6 +109,7 @@ public class LearningController {
     private final LearningPlanService plans;
     private final LearnTutorService tutor;
     private final ProfessorService professor;
+    private final GrowTrackerService growTracker;
     private final CareerService career;
     private final LearningDashboardService dashboard;
     private final LearningTestService tests;
@@ -116,7 +120,8 @@ public class LearningController {
     private final ObjectMapper mapper;
 
     public LearningController(LearningEntitlementService entitlements, SkillGapAnalyzer analyzer,
-            LearningPlanService plans, LearnTutorService tutor, ProfessorService professor, CareerService career,
+            LearningPlanService plans, LearnTutorService tutor, ProfessorService professor,
+            GrowTrackerService growTracker, CareerService career,
             LearningDashboardService dashboard, LearningTestService tests, LearningTrackingService tracking,
             LearningUpdateService updates,
             OpenAiStreamingService openAiStreamingService, TextToSpeechService textToSpeechService,
@@ -127,6 +132,7 @@ public class LearningController {
         this.plans = plans;
         this.tutor = tutor;
         this.professor = professor;
+        this.growTracker = growTracker;
         this.career = career;
         this.dashboard = dashboard;
         this.tests = tests;
@@ -467,6 +473,25 @@ public class LearningController {
     public GrowTtsResponse growTts(@Valid @RequestBody GrowTtsRequest request, Authentication auth) {
         entitlements.require(auth.getName(), LearningTier.GROW);
         return new GrowTtsResponse(textToSpeechService.generateTTSBase64(request.text()));
+    }
+
+    /** Lists persisted Grow Course Tracker states (objectives, tasks, pause, subtask completion). */
+    @GetMapping("/grow/tracker")
+    public List<GrowTrackerView> growTrackers(@RequestParam(required = false) Long planId, Authentication auth) {
+        return growTracker.list(auth.getName(), planId);
+    }
+
+    /** Fetches persisted Grow Course Tracker state for one roadmap topic. */
+    @GetMapping("/grow/tracker/{topicId}")
+    public GrowTrackerView growTracker(@PathVariable String topicId, Authentication auth) {
+        return growTracker.get(auth.getName(), topicId);
+    }
+
+    /** Upserts persisted Grow Course Tracker state for one roadmap topic. */
+    @PutMapping("/grow/tracker/{topicId}")
+    public GrowTrackerView saveGrowTracker(@PathVariable String topicId,
+            @Valid @RequestBody GrowTrackerUpdateRequest request, Authentication auth) {
+        return growTracker.upsert(auth.getName(), topicId, request);
     }
 
     private List<SpeakTurn> parseSpeakHistory(String historyJson) {

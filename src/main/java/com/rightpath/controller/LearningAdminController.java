@@ -23,6 +23,7 @@ import com.rightpath.dto.learning.LearningDtos.CandidateAccessView;
 import com.rightpath.dto.learning.LearningDtos.CandidateJobAccessRow;
 import com.rightpath.dto.learning.LearningDtos.JobAccessLookupRequest;
 import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
+import com.rightpath.dto.learning.LearningDtos.GrowTrackerView;
 import com.rightpath.dto.learning.LearningDtos.LearningUpdateReviewRequest;
 import com.rightpath.dto.learning.LearningDtos.LearningUpdateView;
 import com.rightpath.dto.learning.LearningDtos.SupportRequestUpdate;
@@ -30,6 +31,7 @@ import com.rightpath.dto.learning.LearningDtos.SupportRequestView;
 import com.rightpath.dto.learning.LearningOverviewDtos.LearnerRow;
 import com.rightpath.service.learning.CareerService;
 import com.rightpath.service.learning.CandidateAccessAdminService;
+import com.rightpath.service.learning.GrowTrackerService;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.LearningOverviewService;
 import com.rightpath.service.learning.LearningTrackingService;
@@ -54,16 +56,18 @@ public class LearningAdminController {
     private final LearningTrackingService tracking;
     private final LearningUpdateService updates;
     private final LearningOverviewService overview;
+    private final GrowTrackerService growTracker;
 
     public LearningAdminController(CandidateAccessAdminService access, LearningEntitlementService entitlements,
             CareerService career, LearningTrackingService tracking, LearningUpdateService updates,
-            LearningOverviewService overview) {
+            LearningOverviewService overview, GrowTrackerService growTracker) {
         this.access = access;
         this.entitlements = entitlements;
         this.career = career;
         this.tracking = tracking;
         this.updates = updates;
         this.overview = overview;
+        this.growTracker = growTracker;
     }
 
     /** The Manage Access drawer: L1-L4 result visibility, per-job overrides, and the Learn / Grow / Career plans. */
@@ -107,6 +111,13 @@ public class LearningAdminController {
     public List<AdminCandidateLearningSummary> candidateProgress(@RequestParam String email,
             @RequestParam(required = false) String jobPrefix) {
         return tracking.candidateProgress(email, jobPrefix);
+    }
+
+    /** Persisted Grow Course Tracker records (objectives, session tasks, pause, subtask completion). */
+    @GetMapping("/grow-tracker")
+    public List<GrowTrackerView> candidateGrowTracker(@RequestParam String email,
+            @RequestParam(required = false) Long planId) {
+        return growTracker.listForAdmin(email, planId);
     }
 
     /** Daily and weekly learning updates submitted by a candidate. */
