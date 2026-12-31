@@ -36,6 +36,10 @@ import com.rightpath.dto.learning.LearningDtos.GrowTrackerUpdateRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowTrackerView;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsResponse;
+import com.rightpath.dto.learning.LearningDtos.GrowVoiceLogUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowVoiceLogView;
+import com.rightpath.dto.learning.LearningDtos.GrammarProgressUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.GrammarProgressView;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
 import com.rightpath.dto.learning.LearningDtos.LearningJobCatalogItem;
 import com.rightpath.dto.learning.LearningDtos.LessonView;
@@ -70,6 +74,7 @@ import com.rightpath.enums.LearningTier;
 import com.rightpath.service.OpenAiStreamingService;
 import com.rightpath.service.TextToSpeechService;
 import com.rightpath.service.learning.CareerService;
+import com.rightpath.service.learning.GrowPersistenceService;
 import com.rightpath.service.learning.GrowTrackerService;
 import com.rightpath.service.learning.LearnTutorService;
 import com.rightpath.service.learning.LearningDashboardService;
@@ -110,6 +115,7 @@ public class LearningController {
     private final LearnTutorService tutor;
     private final ProfessorService professor;
     private final GrowTrackerService growTracker;
+    private final GrowPersistenceService growPersistence;
     private final CareerService career;
     private final LearningDashboardService dashboard;
     private final LearningTestService tests;
@@ -121,7 +127,7 @@ public class LearningController {
 
     public LearningController(LearningEntitlementService entitlements, SkillGapAnalyzer analyzer,
             LearningPlanService plans, LearnTutorService tutor, ProfessorService professor,
-            GrowTrackerService growTracker, CareerService career,
+            GrowTrackerService growTracker, GrowPersistenceService growPersistence, CareerService career,
             LearningDashboardService dashboard, LearningTestService tests, LearningTrackingService tracking,
             LearningUpdateService updates,
             OpenAiStreamingService openAiStreamingService, TextToSpeechService textToSpeechService,
@@ -133,6 +139,7 @@ public class LearningController {
         this.tutor = tutor;
         this.professor = professor;
         this.growTracker = growTracker;
+        this.growPersistence = growPersistence;
         this.career = career;
         this.dashboard = dashboard;
         this.tests = tests;
@@ -492,6 +499,32 @@ public class LearningController {
     public GrowTrackerView saveGrowTracker(@PathVariable String topicId,
             @Valid @RequestBody GrowTrackerUpdateRequest request, Authentication auth) {
         return growTracker.upsert(auth.getName(), topicId, request);
+    }
+
+    /** Gets persisted Grammar Studio progress (mastered topics, points, streak, best scores). */
+    @GetMapping("/grow/grammar-progress")
+    public GrammarProgressView grammarProgress(Authentication auth) {
+        return growPersistence.getGrammarProgress(auth.getName());
+    }
+
+    /** Upserts persisted Grammar Studio progress. */
+    @PutMapping("/grow/grammar-progress")
+    public GrammarProgressView saveGrammarProgress(@Valid @RequestBody GrammarProgressUpdateRequest request,
+            Authentication auth) {
+        return growPersistence.saveGrammarProgress(auth.getName(), request);
+    }
+
+    /** Gets persisted unscored voice/doubt log for a scope ("speak", "__general__", or sessionId). */
+    @GetMapping("/grow/voice-log/{scopeKey}")
+    public GrowVoiceLogView growVoiceLog(@PathVariable String scopeKey, Authentication auth) {
+        return growPersistence.getVoiceLog(auth.getName(), scopeKey);
+    }
+
+    /** Upserts persisted unscored voice/doubt log for a scope. */
+    @PutMapping("/grow/voice-log/{scopeKey}")
+    public GrowVoiceLogView saveGrowVoiceLog(@PathVariable String scopeKey,
+            @Valid @RequestBody GrowVoiceLogUpdateRequest request, Authentication auth) {
+        return growPersistence.saveVoiceLog(auth.getName(), scopeKey, request);
     }
 
     private List<SpeakTurn> parseSpeakHistory(String historyJson) {
