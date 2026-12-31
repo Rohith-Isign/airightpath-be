@@ -514,6 +514,40 @@ public final class LearningDtos {
             Boolean sessionPaused) {
     }
 
+    public record GrammarProgressView(
+            int points,
+            int streak,
+            List<String> readTopicIds,
+            List<String> masteredTopicIds,
+            Map<String, Integer> bestScoreByTopic,
+            LocalDateTime updatedAt) {
+    }
+
+    public record GrammarProgressUpdateRequest(
+            @Min(0) Integer points,
+            @Min(0) Integer streak,
+            List<String> readTopicIds,
+            List<String> masteredTopicIds,
+            Map<String, Integer> bestScoreByTopic) {
+    }
+
+    public record GrowVoiceLogEntry(
+            @NotBlank @Size(max = 80) String id,
+            @NotBlank @Size(max = 20) String role,
+            @NotBlank @Size(max = 8000) String content,
+            @Size(max = 40) String createdAt) {
+    }
+
+    public record GrowVoiceLogView(
+            String scopeKey,
+            List<GrowVoiceLogEntry> messages,
+            LocalDateTime updatedAt) {
+    }
+
+    public record GrowVoiceLogUpdateRequest(
+            @NotNull List<@Valid GrowVoiceLogEntry> messages) {
+    }
+
     // ── Career: readiness, reassessment, support ──────────────────────────
 
     public record SkillProgress(String skillName, Integer baselineScore, Integer currentScore, Integer delta) {
