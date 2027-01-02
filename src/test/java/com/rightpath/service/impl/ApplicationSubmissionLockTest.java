@@ -20,6 +20,7 @@ import com.rightpath.entity.Users;
 import com.rightpath.repository.JobApplicationForCandidateRepository;
 import com.rightpath.repository.JobPostRepository;
 import com.rightpath.repository.UsersRepository;
+import com.rightpath.service.EmailAsyncService;
 import com.rightpath.service.WhatsAppService;
 import com.rightpath.util.BusinessSchedule;
 
@@ -46,6 +47,7 @@ class ApplicationSubmissionLockTest {
 
         prefixService = new JobApplicationForCandidateServiceImpl(applications, users, jobs, "https://example.test");
         ReflectionTestUtils.setField(prefixService, "emailService", email);
+        ReflectionTestUtils.setField(prefixService, "emailAsyncService", new EmailAsyncService(email));
         ReflectionTestUtils.setField(prefixService, "whatsAppService", whatsApp);
 
         idService = new JobPostServiceImpl();
@@ -106,6 +108,7 @@ class ApplicationSubmissionLockTest {
                 users, applications, new BusinessSchedule("Asia/Kolkata")));
         doNothing().when(realEmail).sendHtmlEmail(any(), any(), any());
         ReflectionTestUtils.setField(prefixService, "emailService", realEmail);
+        ReflectionTestUtils.setField(prefixService, "emailAsyncService", new EmailAsyncService(realEmail));
         JobApplicationForCandidateDTO dto = request();
         dto.setFirstName("Asha");
         dto.setLastName("Rao");
