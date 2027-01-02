@@ -122,10 +122,10 @@ public class OpenAiServiceImpl implements OpenAiService {
 				System.currentTimeMillis() - start);
 
 		long apiStart = System.currentTimeMillis();
-		log.info("generateQuestions - calling OpenAI API (model=gpt-5-mini, timeout={}s) ...", questionTimeoutSeconds);
+		log.info("generateQuestions - calling OpenAI API (model={}, timeout={}s) ...", model, questionTimeoutSeconds);
 
 		OpenAiResponse response = webClient.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
-				.bodyValue(Map.of("model", "gpt-5-mini", "messages",
+				.bodyValue(Map.of("model", model, "messages",
 						new Object[] { Map.of("role", "user", "content", prompt) }))
 				.retrieve().bodyToMono(OpenAiResponse.class)
 				.timeout(Duration.ofSeconds(questionTimeoutSeconds))
@@ -186,7 +186,7 @@ public class OpenAiServiceImpl implements OpenAiService {
 				System.currentTimeMillis() - start);
 
 		long apiStart = System.currentTimeMillis();
-		String selectedModel = promptType == PromptType.CODING_EXPERT ? model : "gpt-5";
+		String selectedModel = model;
 		log.info("{} - calling OpenAI API (model={}, timeout={}s) ...", logName, selectedModel, questionTimeoutSeconds);
 
 		OpenAiResponse response = webClient.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)

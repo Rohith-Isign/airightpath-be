@@ -38,6 +38,7 @@ import com.rightpath.repository.AssessmentRepository;
 import com.rightpath.repository.JobApplicationForCandidateRepository;
 import com.rightpath.repository.JobPostRepository;
 import com.rightpath.repository.UsersRepository;
+import com.rightpath.service.EmailAsyncService;
 import com.rightpath.service.JobApplicationForCandidateService;
 import com.rightpath.service.ResumeService;
 import com.rightpath.service.WhatsAppService;
@@ -70,6 +71,9 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
     
     @Autowired
     private EmailServiceImpl emailService;
+
+    @Autowired
+    private EmailAsyncService emailAsyncService;
 
     @Autowired
     private WhatsAppService whatsAppService;
@@ -190,7 +194,9 @@ public class JobApplicationForCandidateServiceImpl implements JobApplicationForC
         emailParams.put("mobileNumber", dto.getMobileNumber());
 
         // The universal email service also dispatches the WhatsApp notification.
-        Runnable notifyCandidate = () -> emailService.sendUniversalEmail(EmailType.APPLICATION_SUCCESS, emailParams);
+        // Send asynchronously after commit so an SMTP outage or auth error never turns
+        // an already-saved application into a misleading 502 error.
+        Runnable notifyCandidate = () -> emailAsyncService.sendTemplatedEmail(EmailType.APPLICATION_SUCCESS, emailParams);
         // Only notify once the row is committed and the candidate lock has been released.
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
