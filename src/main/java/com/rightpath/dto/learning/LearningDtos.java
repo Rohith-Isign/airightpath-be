@@ -1,11 +1,13 @@
 package com.rightpath.dto.learning;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
 import com.rightpath.enums.LearningTier;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -86,6 +88,49 @@ public final class LearningDtos {
             @NotBlank String jobPrefix) {
     }
 
+    /** Bulk read request for a specific job and list of candidate emails. */
+    public record JobAccessLookupRequest(
+            @NotBlank String jobPrefix,
+            List<@NotBlank String> candidateEmails) {
+    }
+
+    /** Effective per-job result visibility and plan flags for one candidate row. */
+    public record CandidateJobAccessRow(
+            String candidateEmail,
+            boolean learnEnabled,
+            boolean growEnabled,
+            boolean careerEnabled,
+            boolean showL1,
+            boolean showL2,
+            boolean showL3,
+            boolean showL4,
+            String updatedBy,
+            LocalDateTime updatedAt) {
+    }
+
+    /**
+     * Bulk update for a specific job and selected candidates.
+     * Null fields are left unchanged so admins can update only selected levels or plans.
+     */
+    public record BulkAccessRequest(
+            @NotBlank String jobPrefix,
+            @jakarta.validation.constraints.NotEmpty List<@NotBlank String> candidateEmails,
+            Boolean showL1,
+            Boolean showL2,
+            Boolean showL3,
+            Boolean showL4,
+            Boolean learnEnabled,
+            Boolean growEnabled,
+            Boolean careerEnabled) {
+    }
+
+    public record BulkAccessResponse(
+            String jobPrefix,
+            int updatedCount,
+            int skippedCount,
+            List<CandidateJobAccessRow> rows) {
+    }
+
     public record AccessPreview(
             String jobPrefix,
             String jobTitle,
@@ -156,7 +201,9 @@ public final class LearningDtos {
             List<String> visibleLevels,
             // Every assessed (skill, round, score), newest round first; the roadmap pivots it per skill.
             List<SkillRoundScore> roundScores,
-            String disclaimer) {
+            String disclaimer,
+            // Exact skills configured by admin on the Job Post (JobPost.keySkills), never parsed from job description.
+            List<String> requiredSkills) {
     }
 
     /** A job the candidate has results for, so has something to learn from. */
@@ -166,6 +213,16 @@ public final class LearningDtos {
             LocalDateTime evidenceAsOf,
             boolean hasPlan,
             boolean planOutdated) {
+    }
+
+    /** Every active job created by an admin, with safe status flags for the candidate Job ID dropdown. */
+    public record LearningJobCatalogItem(
+            String jobPrefix,
+            String jobTitle,
+            List<String> keySkills,
+            boolean attempted,
+            boolean resultsReleased,
+            boolean hasPlan) {
     }
 
     // ── Plan, topics, lessons ─────────────────────────────────────────────
@@ -322,7 +379,16 @@ public final class LearningDtos {
             Integer previousScore,
             List<TopicTestScore> topicScores,
             LocalDateTime createdAt,
-            LocalDateTime submittedAt) {
+            LocalDateTime submittedAt,
+            /** FINAL only: the coding part, solved in the practice editor against hidden tests. */
+            List<FinalCodingView> coding,
+            /** FINAL only: coding problems that must be solved to pass. */
+            int codingToPass) {
+    }
+
+    /** One coding problem of a final test; {@code status} is NOT_STARTED, ATTEMPTED or SOLVED. */
+    public record FinalCodingView(String itemId, String title, String skill, String subjectTitle, String difficulty,
+            String status) {
     }
 
     /** {@code kind} is TOPIC or RETEST. */
@@ -333,7 +399,9 @@ public final class LearningDtos {
     }
 
     /** Unanswered questions may be left out of {@code answers}; they are marked wrong. */
-    public record TestSubmitRequest(@NotBlank String testId, @NotNull Map<String, Integer> answers) {
+    /** {@code warnings} and {@code endReason}: from the proctored final test; null on other tests. */
+    public record TestSubmitRequest(@NotBlank String testId, @NotNull Map<String, Integer> answers,
+            @Min(0) Integer warnings, @Size(max = 300) String endReason) {
     }
 
     // ── Dashboard ─────────────────────────────────────────────────────────
@@ -380,10 +448,17 @@ public final class LearningDtos {
             LocalDateTime endedAt) {
     }
 
-    public record GrowStartRequest(@NotBlank String topicId) {
+    public record GrowStartRequest(
+            @NotBlank String topicId,
+            @Size(max = 40) String language,
+            @Size(max = 20) String difficulty) {
     }
 
-    public record GrowRespondRequest(@NotBlank String sessionId, @NotBlank @Size(max = 4000) String answerText) {
+    public record GrowRespondRequest(
+            @NotBlank String sessionId,
+            @NotBlank @Size(max = 4000) String answerText,
+            @Size(max = 40) String language,
+            @Size(max = 20) String difficulty) {
     }
 
     public record GrowEndRequest(@NotBlank String sessionId) {
@@ -397,7 +472,8 @@ public final class LearningDtos {
 
     public record SpeakProfessorRequest(
             @NotBlank @Size(max = 4000) String question,
-            List<SpeakTurn> history) {
+            List<SpeakTurn> history,
+            @Size(max = 40) String language) {
     }
 
     public record SpeakProfessorResponse(
@@ -411,6 +487,65 @@ public final class LearningDtos {
     }
 
     public record GrowTtsResponse(String audioBase64) {
+    }
+
+    public record GrowTaskItem(
+            @NotBlank @Size(max = 80) String id,
+            @NotBlank @Size(max = 500) String text,
+            boolean done) {
+    }
+
+    public record GrowTrackerView(
+            String topicId,
+            Long planId,
+            List<Integer> checkedObjectives,
+            List<Integer> completedSteps,
+            List<GrowTaskItem> personalTasks,
+            boolean allTasksDone,
+            boolean sessionPaused,
+            LocalDateTime updatedAt) {
+    }
+
+    public record GrowTrackerUpdateRequest(
+            List<Integer> checkedObjectives,
+            List<Integer> completedSteps,
+            List<@Valid GrowTaskItem> personalTasks,
+            Boolean allTasksDone,
+            Boolean sessionPaused) {
+    }
+
+    public record GrammarProgressView(
+            int points,
+            int streak,
+            List<String> readTopicIds,
+            List<String> masteredTopicIds,
+            Map<String, Integer> bestScoreByTopic,
+            LocalDateTime updatedAt) {
+    }
+
+    public record GrammarProgressUpdateRequest(
+            @Min(0) Integer points,
+            @Min(0) Integer streak,
+            List<String> readTopicIds,
+            List<String> masteredTopicIds,
+            Map<String, Integer> bestScoreByTopic) {
+    }
+
+    public record GrowVoiceLogEntry(
+            @NotBlank @Size(max = 80) String id,
+            @NotBlank @Size(max = 20) String role,
+            @NotBlank @Size(max = 8000) String content,
+            @Size(max = 40) String createdAt) {
+    }
+
+    public record GrowVoiceLogView(
+            String scopeKey,
+            List<GrowVoiceLogEntry> messages,
+            LocalDateTime updatedAt) {
+    }
+
+    public record GrowVoiceLogUpdateRequest(
+            @NotNull List<@Valid GrowVoiceLogEntry> messages) {
     }
 
     // ── Career: readiness, reassessment, support ──────────────────────────
@@ -490,5 +625,114 @@ public final class LearningDtos {
     }
 
     public record SupportRequestUpdate(String status, String assignedTo, @Size(max = 4000) String followUp) {
+    }
+
+    // ── Admin: candidate learning progress & daily assessment tracking ────
+
+    public record AdminSkillProgress(
+            String skillName,
+            Integer baselineScore,
+            int topicsTotal,
+            int topicsCompleted,
+            int topicsInProgress,
+            int percentComplete,
+            Integer avgTestScore,
+            Integer latestRetestScore,
+            String status) {
+    }
+
+    public record AdminDailyActivity(
+            LocalDate date,
+            int topicsStarted,
+            int topicsCompleted,
+            int testsTaken,
+            int testsPassed,
+            Integer avgTestScore,
+            int practiceAttempted,
+            int practiceSolved) {
+    }
+
+    public record AdminTestAttempt(
+            String testId,
+            String kind,
+            String topicTitle,
+            String skillName,
+            Integer score,
+            Integer correctCount,
+            int totalQuestions,
+            Boolean passed,
+            LocalDateTime submittedAt) {
+    }
+
+    public record AdminTopicProgress(
+            String topicId,
+            String skillName,
+            String stage,
+            String title,
+            String status,
+            Integer baselineScore,
+            Integer bestTestScore,
+            Integer latestRetestScore,
+            int attemptsCount,
+            LocalDateTime startedAt,
+            LocalDateTime completedAt) {
+    }
+
+    public record AdminCandidateLearningSummary(
+            String candidateEmail,
+            String jobPrefix,
+            String jobTitle,
+            boolean hasPlan,
+            LocalDateTime generatedAt,
+            int topicsTotal,
+            int topicsCompleted,
+            int topicsInProgress,
+            int percentComplete,
+            int testsTaken,
+            int testsPassed,
+            Integer avgTestScore,
+            int practiceAnswered,
+            int practiceCorrect,
+            int currentStreakDays,
+            List<String> requiredSkills,
+            List<AdminSkillProgress> skills,
+            List<AdminTopicProgress> topics,
+            List<AdminDailyActivity> dailyActivity,
+            List<AdminTestAttempt> recentTests) {
+    }
+
+    // ── Daily and Weekly Learning Updates ──────────────────────────────────
+
+    public record LearningUpdateRequest(
+            @NotBlank @Size(max = 16) String cadence,
+            @Size(max = 64) String jobPrefix,
+            LocalDate periodDate,
+            @NotBlank @Size(max = 4000) String topicsCovered,
+            @Size(max = 4000) String challenges,
+            @NotBlank @Size(max = 4000) String nextSteps,
+            Double hoursSpent,
+            Integer confidenceLevel) {
+    }
+
+    public record LearningUpdateReviewRequest(
+            @NotBlank @Size(max = 2000) String reviewerNote) {
+    }
+
+    public record LearningUpdateView(
+            String id,
+            String candidateEmail,
+            String jobPrefix,
+            String cadence,
+            LocalDate periodDate,
+            String topicsCovered,
+            String challenges,
+            String nextSteps,
+            Double hoursSpent,
+            Integer confidenceLevel,
+            String reviewerNote,
+            String reviewedBy,
+            LocalDateTime reviewedAt,
+            LocalDateTime createdAt,
+            LocalDateTime updatedAt) {
     }
 }

@@ -39,3 +39,15 @@ temp/
 ### Application logs ###
 logs/
 *.log
+
+### Security scan reports: they can reveal secrets and weaknesses ###
+osv.json
+semgrep.json
+trivy.json
+betterleaks*.json
+
+### Runtime user uploads (candidate files and videos are personal data) ###
+uploads/
+
+### Local secrets for docker compose ###
+.env

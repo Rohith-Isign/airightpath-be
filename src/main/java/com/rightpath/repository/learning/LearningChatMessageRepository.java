@@ -16,6 +16,8 @@ public interface LearningChatMessageRepository extends JpaRepository<LearningCha
     List<LearningChatMessage> findByTopicKeyAndJobPrefixAndCandidateEmailIgnoreCaseOrderByCreatedAtAscIdAsc(
             String topicKey, String jobPrefix, String candidateEmail);
 
+    List<LearningChatMessage> findByCandidateEmailIgnoreCaseOrderByCreatedAtAscIdAsc(String candidateEmail);
+
     /** Messages a candidate sent since a moment, across tutor and assistant: the daily allowance. */
     long countByCandidateEmailIgnoreCaseAndRoleAndCreatedAtAfter(String candidateEmail, String role,
             LocalDateTime after);

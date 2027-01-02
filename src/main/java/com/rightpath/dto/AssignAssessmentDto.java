@@ -22,6 +22,7 @@ public class AssignAssessmentDto {
     private LocalDateTime deadline;
     private MultipartFile aptitudeQuestionPaper;
     private MultipartFile codingQuestionPaper;
+    private MultipartFile codingExpertQuestionPaper;
     private MultipartFile aptitudeAnswerKey;  // Only for aptitude
     private boolean adminAcceptance = false;
     private String adminComments;
@@ -40,6 +41,9 @@ public class AssignAssessmentDto {
     private Integer codingMinutesPerQuestion;
     private Integer codingQuestionCount;
     private Integer codingEstimatedDurationMinutes;
+    private Integer codingExpertMinutesPerQuestion;
+    private Integer codingExpertQuestionCount;
+    private Integer codingExpertEstimatedDurationMinutes;
 
     /**
      * The percentage each paper must reach to pass. Null falls back to
@@ -48,4 +52,5 @@ public class AssignAssessmentDto {
      */
     private Integer aptitudePassPercentage;
     private Integer codingPassPercentage;
+    private Integer codingExpertPassPercentage;
 }

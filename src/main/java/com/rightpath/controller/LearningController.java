@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -31,9 +32,16 @@ import com.rightpath.dto.learning.LearningDtos.GeneratePlanRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowEndRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowRespondRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowStartRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowTrackerUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowTrackerView;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsRequest;
 import com.rightpath.dto.learning.LearningDtos.GrowTtsResponse;
+import com.rightpath.dto.learning.LearningDtos.GrowVoiceLogUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.GrowVoiceLogView;
+import com.rightpath.dto.learning.LearningDtos.GrammarProgressUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.GrammarProgressView;
 import com.rightpath.dto.learning.LearningDtos.LearningJob;
+import com.rightpath.dto.learning.LearningDtos.LearningJobCatalogItem;
 import com.rightpath.dto.learning.LearningDtos.LessonView;
 import com.rightpath.dto.learning.LearningDtos.NoteRequest;
 import com.rightpath.dto.learning.LearningDtos.NoteView;
@@ -47,6 +55,9 @@ import com.rightpath.dto.learning.LearningDtos.ReassessmentAttemptView;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerateRequest;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentGenerated;
 import com.rightpath.dto.learning.LearningDtos.ReassessmentSubmitRequest;
+import com.rightpath.dto.learning.LearningDtos.AdminCandidateLearningSummary;
+import com.rightpath.dto.learning.LearningDtos.LearningUpdateRequest;
+import com.rightpath.dto.learning.LearningDtos.LearningUpdateView;
 import com.rightpath.dto.learning.LearningDtos.SkillGapReport;
 import com.rightpath.dto.learning.LearningDtos.SpeakProfessorRequest;
 import com.rightpath.dto.learning.LearningDtos.SpeakProfessorResponse;
@@ -63,11 +74,15 @@ import com.rightpath.enums.LearningTier;
 import com.rightpath.service.OpenAiStreamingService;
 import com.rightpath.service.TextToSpeechService;
 import com.rightpath.service.learning.CareerService;
+import com.rightpath.service.learning.GrowPersistenceService;
+import com.rightpath.service.learning.GrowTrackerService;
 import com.rightpath.service.learning.LearnTutorService;
 import com.rightpath.service.learning.LearningDashboardService;
 import com.rightpath.service.learning.LearningEntitlementService;
 import com.rightpath.service.learning.LearningPlanService;
 import com.rightpath.service.learning.LearningTestService;
+import com.rightpath.service.learning.LearningTrackingService;
+import com.rightpath.service.learning.LearningUpdateService;
 import com.rightpath.service.learning.ProfessorService;
 import com.rightpath.service.learning.SkillGapAnalyzer;
 
@@ -99,16 +114,22 @@ public class LearningController {
     private final LearningPlanService plans;
     private final LearnTutorService tutor;
     private final ProfessorService professor;
+    private final GrowTrackerService growTracker;
+    private final GrowPersistenceService growPersistence;
     private final CareerService career;
     private final LearningDashboardService dashboard;
     private final LearningTestService tests;
+    private final LearningTrackingService tracking;
+    private final LearningUpdateService updates;
     private final OpenAiStreamingService openAiStreamingService;
     private final TextToSpeechService textToSpeechService;
     private final ObjectMapper mapper;
 
     public LearningController(LearningEntitlementService entitlements, SkillGapAnalyzer analyzer,
-            LearningPlanService plans, LearnTutorService tutor, ProfessorService professor, CareerService career,
-            LearningDashboardService dashboard, LearningTestService tests,
+            LearningPlanService plans, LearnTutorService tutor, ProfessorService professor,
+            GrowTrackerService growTracker, GrowPersistenceService growPersistence, CareerService career,
+            LearningDashboardService dashboard, LearningTestService tests, LearningTrackingService tracking,
+            LearningUpdateService updates,
             OpenAiStreamingService openAiStreamingService, TextToSpeechService textToSpeechService,
             ObjectMapper mapper) {
         this.mapper = mapper;
@@ -117,9 +138,13 @@ public class LearningController {
         this.plans = plans;
         this.tutor = tutor;
         this.professor = professor;
+        this.growTracker = growTracker;
+        this.growPersistence = growPersistence;
         this.career = career;
         this.dashboard = dashboard;
         this.tests = tests;
+        this.tracking = tracking;
+        this.updates = updates;
         this.openAiStreamingService = openAiStreamingService;
         this.textToSpeechService = textToSpeechService;
     }
@@ -141,6 +166,12 @@ public class LearningController {
         return analyzer.jobs(auth.getName());
     }
 
+    /** All active admin-created Job IDs (safe metadata + status flags) for the roadmap Job ID dropdown. */
+    @GetMapping("/job-catalog")
+    public List<LearningJobCatalogItem> jobCatalog(Authentication auth) {
+        return analyzer.allAdminJobs(auth.getName());
+    }
+
     @GetMapping("/skill-gaps")
     public SkillGapReport skillGaps(@RequestParam String jobPrefix, Authentication auth) {
         return analyzer.analyze(auth.getName(), jobPrefix);
@@ -149,6 +180,41 @@ public class LearningController {
     @GetMapping("/plan")
     public PlanView plan(@RequestParam String jobPrefix, Authentication auth) {
         return plans.getPlan(auth.getName(), jobPrefix);
+    }
+
+    /** Candidate's own live per-skill progress, daily activity, streak, and test history for one job. */
+    @GetMapping("/progress")
+    public AdminCandidateLearningSummary progress(@RequestParam String jobPrefix, Authentication auth) {
+        if (entitlements.visibleLevels(auth.getName(), jobPrefix).isEmpty()) {
+            return null;
+        }
+        return tracking.candidateProgress(auth.getName(), jobPrefix).stream().findFirst().orElse(null);
+    }
+
+    // ── Daily & Weekly Learning Updates (LEARN tier) ──────────────────────
+
+    @GetMapping("/updates")
+    public List<LearningUpdateView> listUpdates(
+            @RequestParam(required = false) String jobPrefix,
+            @RequestParam(required = false) String cadence,
+            Authentication auth) {
+        return updates.listMine(auth.getName(), jobPrefix, cadence);
+    }
+
+    @PostMapping("/updates")
+    public LearningUpdateView createUpdate(@Valid @RequestBody LearningUpdateRequest request, Authentication auth) {
+        return updates.create(auth.getName(), request);
+    }
+
+    @PutMapping("/updates/{updateKey}")
+    public LearningUpdateView editUpdate(@PathVariable String updateKey,
+            @Valid @RequestBody LearningUpdateRequest request, Authentication auth) {
+        return updates.update(auth.getName(), updateKey, request);
+    }
+
+    @DeleteMapping("/updates/{updateKey}")
+    public void deleteUpdate(@PathVariable String updateKey, Authentication auth) {
+        updates.delete(auth.getName(), updateKey);
     }
 
     @PostMapping("/plan/generate")
@@ -303,19 +369,21 @@ public class LearningController {
 
     @PostMapping("/tests/submit")
     public TopicTestView submitTest(@Valid @RequestBody TestSubmitRequest request, Authentication auth) {
-        return tests.submit(auth.getName(), request.testId(), request.answers());
+        return tests.submit(auth.getName(), request.testId(), request.answers(), request.warnings(),
+                request.endReason());
     }
 
     // ── GROW: AI Professor ────────────────────────────────────────────────
 
     @PostMapping("/grow/start")
     public ProfessorSessionView growStart(@Valid @RequestBody GrowStartRequest request, Authentication auth) {
-        return professor.start(auth.getName(), request.topicId());
+        return professor.start(auth.getName(), request.topicId(), request.language(), request.difficulty());
     }
 
     @PostMapping("/grow/respond")
     public ProfessorSessionView growRespond(@Valid @RequestBody GrowRespondRequest request, Authentication auth) {
-        return professor.respond(auth.getName(), request.sessionId(), request.answerText());
+        return professor.respond(auth.getName(), request.sessionId(), request.answerText(), request.language(),
+                request.difficulty());
     }
 
     @PostMapping("/grow/end")
@@ -400,7 +468,7 @@ public class LearningController {
             Authentication auth) {
         String email = auth.getName();
         String question = request.question().trim();
-        String replyText = professor.speakReply(email, question, request.history());
+        String replyText = professor.speakReply(email, question, request.history(), request.language());
         String audioBase64 = textToSpeechService.generateTTSBase64(replyText);
         log.info("Speak with AI ask turn for {}: questionChars={}, replyChars={}, hasAudio={}",
                 email, question.length(), replyText.length(), audioBase64 != null);
@@ -412,6 +480,51 @@ public class LearningController {
     public GrowTtsResponse growTts(@Valid @RequestBody GrowTtsRequest request, Authentication auth) {
         entitlements.require(auth.getName(), LearningTier.GROW);
         return new GrowTtsResponse(textToSpeechService.generateTTSBase64(request.text()));
+    }
+
+    /** Lists persisted Grow Course Tracker states (objectives, tasks, pause, subtask completion). */
+    @GetMapping("/grow/tracker")
+    public List<GrowTrackerView> growTrackers(@RequestParam(required = false) Long planId, Authentication auth) {
+        return growTracker.list(auth.getName(), planId);
+    }
+
+    /** Fetches persisted Grow Course Tracker state for one roadmap topic. */
+    @GetMapping("/grow/tracker/{topicId}")
+    public GrowTrackerView growTracker(@PathVariable String topicId, Authentication auth) {
+        return growTracker.get(auth.getName(), topicId);
+    }
+
+    /** Upserts persisted Grow Course Tracker state for one roadmap topic. */
+    @PutMapping("/grow/tracker/{topicId}")
+    public GrowTrackerView saveGrowTracker(@PathVariable String topicId,
+            @Valid @RequestBody GrowTrackerUpdateRequest request, Authentication auth) {
+        return growTracker.upsert(auth.getName(), topicId, request);
+    }
+
+    /** Gets persisted Grammar Studio progress (mastered topics, points, streak, best scores). */
+    @GetMapping("/grow/grammar-progress")
+    public GrammarProgressView grammarProgress(Authentication auth) {
+        return growPersistence.getGrammarProgress(auth.getName());
+    }
+
+    /** Upserts persisted Grammar Studio progress. */
+    @PutMapping("/grow/grammar-progress")
+    public GrammarProgressView saveGrammarProgress(@Valid @RequestBody GrammarProgressUpdateRequest request,
+            Authentication auth) {
+        return growPersistence.saveGrammarProgress(auth.getName(), request);
+    }
+
+    /** Gets persisted unscored voice/doubt log for a scope ("speak", "__general__", or sessionId). */
+    @GetMapping("/grow/voice-log/{scopeKey}")
+    public GrowVoiceLogView growVoiceLog(@PathVariable String scopeKey, Authentication auth) {
+        return growPersistence.getVoiceLog(auth.getName(), scopeKey);
+    }
+
+    /** Upserts persisted unscored voice/doubt log for a scope. */
+    @PutMapping("/grow/voice-log/{scopeKey}")
+    public GrowVoiceLogView saveGrowVoiceLog(@PathVariable String scopeKey,
+            @Valid @RequestBody GrowVoiceLogUpdateRequest request, Authentication auth) {
+        return growPersistence.saveVoiceLog(auth.getName(), scopeKey, request);
     }
 
     private List<SpeakTurn> parseSpeakHistory(String historyJson) {

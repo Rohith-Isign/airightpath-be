@@ -37,6 +37,7 @@ public class Result {
 	private String candidateEmail;
 
 	@Enumerated(EnumType.STRING)
+	@Column(name = "assessment_type", columnDefinition = "varchar(32)")
 	private AssessmentType assessmentType;
 
 	private LocalDateTime submittedAt;

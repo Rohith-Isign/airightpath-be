@@ -1,5 +1,6 @@
 package com.rightpath.repository.learning;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,4 +23,27 @@ public interface LearningTopicRepository extends JpaRepository<LearningTopic, Lo
     @Modifying
     @Query("delete from LearningTopic t where t.planId = :planId")
     void deleteByPlanId(@Param("planId") Long planId);
+
+    /** A topic without its lesson. */
+    interface TopicRow {
+        Long getPlanId();
+
+        String getTopicKey();
+
+        String getTitle();
+
+        String getSkillName();
+
+        String getStatus();
+
+        LocalDateTime getStartedAt();
+
+        LocalDateTime getCompletedAt();
+    }
+
+    /** Admin only: the topics of every plan, in plan order. */
+    @Query("select t.planId as planId, t.topicKey as topicKey, t.title as title, t.skillName as skillName, "
+            + "t.status as status, t.startedAt as startedAt, t.completedAt as completedAt "
+            + "from LearningTopic t order by t.planId, t.position")
+    List<TopicRow> findAllRows();
 }

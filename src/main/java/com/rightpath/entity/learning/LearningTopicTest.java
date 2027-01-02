@@ -84,10 +84,20 @@ public class LearningTopicTest {
     private String answersJson;
 
     /** 0-100, null until submitted. */
+    /** FINAL only: the coding problems of the test, as JSON (practice item ids). Null on other tests. */
+    @Column(name = "coding_json", columnDefinition = "TEXT")
+    private String codingJson;
+
     private Integer score;
     private Integer correctCount;
     private int totalQuestions;
     private Boolean passed;
+
+    /** Proctored tests only: warnings the exam screen counted. Null when the test was not proctored. */
+    private Integer warnings;
+    /** Proctored tests only: why the exam ended itself; null when the candidate submitted. */
+    @Column(name = "end_reason", length = 300)
+    private String endReason;
 
     private LocalDateTime createdAt;
     private LocalDateTime submittedAt;

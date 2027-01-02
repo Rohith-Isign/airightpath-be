@@ -1,5 +1,6 @@
 package com.rightpath.repository;
 
+import java.util.List;
 import java.util.Collection;
 import java.util.Optional;
 
@@ -232,4 +233,16 @@ public interface UsersRepository extends JpaRepository<Users, String> {
 	@Query("UPDATE Users u SET u.failedLoginAttempts = 0, u.lockedUntil = NULL "
 			+ "WHERE u.email = :email AND (u.failedLoginAttempts <> 0 OR u.lockedUntil IS NOT NULL)")
 	int clearLoginFailures(@Param("email") String email);
+
+	interface UserName {
+		String getEmail();
+
+		String getFirstName();
+
+		String getLastName();
+	}
+
+	/** Names only, for lists of candidates. */
+	@Query("select u.email as email, u.firstName as firstName, u.lastName as lastName from Users u where u.email in :emails")
+	List<UserName> findNames(@Param("emails") Collection<String> emails);
 }

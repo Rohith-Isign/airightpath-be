@@ -2,6 +2,7 @@
 
 # Stage 1: Build Python (Debian slim)
 FROM python:3.12.2-slim AS python-builder
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
   && rm -rf /var/lib/apt/lists/*
 
@@ -18,6 +19,7 @@ FROM gcc:12.5.0 AS gcc-builder
 FROM eclipse-temurin:21-jdk-jammy
 
 # Install minimal system dependencies
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl wget git ca-certificates \
   && rm -rf /var/lib/apt/lists/*
@@ -46,7 +48,7 @@ RUN groupadd -r -g 1001 appuser \
 
 WORKDIR /app
 COPY --chown=appuser:appuser target/rightpath.jar rightpath.jar
-USER appuser
+USER 1001:1001
 
 EXPOSE 8082
 

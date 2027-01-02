@@ -192,7 +192,7 @@ public class QuestionBankService {
 	/** Job prefix and paper type from a stored name like {@code JOB_aptitude_who_ts.json}, else null. */
 	static String[] identify(String name) {
 		String lower = name.toLowerCase();
-		for (String type : new String[] { "aptitude", "coding" }) {
+		for (String type : new String[] { "coding_expert", "aptitude", "coding" }) {
 			int at = lower.indexOf("_" + type + "_");
 			if (at > 0) {
 				return new String[] { name.substring(0, at), type.toUpperCase() };

@@ -161,24 +161,36 @@ public class OpenAiServiceImpl implements OpenAiService {
 
 	@Override
 	public List<CodingQuestion> generateCodingQuestions(String jobPrefix) {
-		log.info("generateCodingQuestions START - jobPrefix={}", jobPrefix);
+		return generateCodingQuestionsForPrompt(jobPrefix, PromptType.CODING, "generateCodingQuestions", null);
+	}
+
+	@Override
+	public List<CodingQuestion> generateExpertCodingQuestions(String jobPrefix) {
+		return generateCodingQuestionsForPrompt(jobPrefix, PromptType.CODING_EXPERT, "generateExpertCodingQuestions", 1);
+	}
+
+	private List<CodingQuestion> generateCodingQuestionsForPrompt(String jobPrefix, PromptType promptType,
+			String logName, Integer maxQuestions) {
+		log.info("{} START - jobPrefix={}", logName, jobPrefix);
 		long start = System.currentTimeMillis();
 
-		String prompt = jobPromptRepository.findByJobPrefixAndPromptType(jobPrefix, PromptType.CODING)
+		String label = promptType == PromptType.CODING_EXPERT ? "Expert DSA coding" : "Coding";
+		String prompt = jobPromptRepository.findByJobPrefixAndPromptType(jobPrefix, promptType)
 				.map(JobPrompt::getPrompt)
-				.or(() -> defaultPrompts.find(PromptType.CODING, null))
+				.or(() -> defaultPrompts.find(promptType, null))
 				.orElseThrow(() -> new ResourceNotFoundException(
-						"Coding prompt is not configured for job '" + jobPrefix
-								+ "'. Please configure the coding prompt for this job before generating questions."));
+						label + " prompt is not configured for job '" + jobPrefix
+								+ "'. Please configure the prompt for this job before generating questions."));
 		prompt = placeholderResolver.resolveJobPlaceholders(prompt, jobPrefix);
-		log.info("generateCodingQuestions - prompt loaded, length={}, took={}ms", prompt.length(),
+		log.info("{} - prompt loaded, length={}, took={}ms", logName, prompt.length(),
 				System.currentTimeMillis() - start);
 
 		long apiStart = System.currentTimeMillis();
-		log.info("generateCodingQuestions - calling OpenAI API (model=gpt-5, timeout={}s) ...", questionTimeoutSeconds);
+		String selectedModel = promptType == PromptType.CODING_EXPERT ? model : "gpt-5";
+		log.info("{} - calling OpenAI API (model={}, timeout={}s) ...", logName, selectedModel, questionTimeoutSeconds);
 
 		OpenAiResponse response = webClient.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON)
-				.bodyValue(Map.of("model", "gpt-5", "messages",
+				.bodyValue(Map.of("model", selectedModel, "messages",
 						new Object[] { Map.of("role", "user", "content", prompt) }))
 				.retrieve().bodyToMono(OpenAiResponse.class)
 				.timeout(Duration.ofSeconds(questionTimeoutSeconds))
@@ -189,24 +201,32 @@ public class OpenAiServiceImpl implements OpenAiService {
 						ex -> new AiServiceException("AI service unavailable after retries, please try again later", ex))
 				.block();
 
-		log.info("generateCodingQuestions - OpenAI API responded, took={}ms", System.currentTimeMillis() - apiStart);
+		log.info("{} - OpenAI API responded, took={}ms", logName, System.currentTimeMillis() - apiStart);
 
 		if (response == null || response.getChoices() == null || response.getChoices().isEmpty()) {
 			throw new AiServiceException("Empty response from OpenAI");
 		}
 
 		String content = cleanJson(response.getChoices().get(0).getMessage().getContent());
-		log.info("generateCodingQuestions - response content length={}", content.length());
+		log.info("{} - response content length={}", logName, content.length());
 
 		try {
 			List<CodingQuestion> questions = objectMapper.readValue(content,
 					new TypeReference<List<CodingQuestion>>() {
 					});
-			log.info("generateCodingQuestions END - parsed {} questions, total took={}ms", questions.size(),
+			if (maxQuestions != null && questions.size() > maxQuestions) {
+				questions = questions.subList(0, maxQuestions);
+			}
+			if (questions.isEmpty()) {
+				throw new AiServiceException("AI returned no questions, please retry");
+			}
+			log.info("{} END - parsed {} questions, total took={}ms", logName, questions.size(),
 					System.currentTimeMillis() - start);
 			return questions;
+		} catch (AiServiceException e) {
+			throw e;
 		} catch (Exception e) {
-			log.warn("generateCodingQuestions - Failed to parse JSON, took={}ms", System.currentTimeMillis() - start);
+			log.warn("{} - Failed to parse JSON, took={}ms", logName, System.currentTimeMillis() - start);
 			throw new AiServiceException("Failed to parse AI response, please retry");
 		}
 	}

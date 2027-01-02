@@ -121,10 +121,30 @@ public final class PracticeProgress {
         return after.stream().filter(b -> b.earned() && !had.contains(b.key())).toList();
     }
 
+    /** Share of a topic's questions answered right for it to count as mastered. */
+    public static final int MASTERY_PERCENT = 70;
+
+    /**
+     * A topic is mastered once every question has been answered (an MCQ answered,
+     * a coding problem solved or tried) and at least {@link #MASTERY_PERCENT}% are
+     * right. An MCQ's first answer is final, so "every question solved" would make
+     * one wrong click lock the topic out of mastery for good.
+     */
+    public static boolean isMastered(List<PracticeItem> list) {
+        if (list.isEmpty()) {
+            return false;
+        }
+        if (list.stream().anyMatch(i -> PracticeItem.NOT_STARTED.equals(i.getStatus()))) {
+            return false;
+        }
+        long solved = list.stream().filter(PracticeItem::isSolved).count();
+        return solved * 100 >= (long) MASTERY_PERCENT * list.size();
+    }
+
     public static int topicsMastered(List<PracticeItem> items) {
         Map<String, List<PracticeItem>> byTopic = items.stream()
                 .collect(Collectors.groupingBy(i -> i.getSubjectKey() + "/" + i.getTopicKey()));
-        return (int) byTopic.values().stream().filter(l -> !l.isEmpty() && l.stream().allMatch(PracticeItem::isSolved))
+        return (int) byTopic.values().stream().filter(PracticeProgress::isMastered)
                 .count();
     }
 

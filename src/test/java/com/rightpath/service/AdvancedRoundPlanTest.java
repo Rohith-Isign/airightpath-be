@@ -2,6 +2,7 @@ package com.rightpath.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -155,6 +156,98 @@ class AdvancedRoundPlanTest {
         for (int i = 0; i < 5; i++) rated(even, "Java", "BASIC", 8);
         for (int i = 0; i < 5; i++) rated(even, "Java", "INTERMEDIATE", 8);
         assertEquals("SQL", plan.expectedNext(even, List.of("Java", "SQL", "HTML"), 36).skill());
+    }
+
+    @Test
+    void aFullInterviewSpendsItsQuestionsInProportionToTheWeights() {
+        org.springframework.test.util.ReflectionTestUtils.setField(plan, "topLevel", "INTERMEDIATE");
+        plan.setCodingSkills("cobol");
+        var weighted = new com.rightpath.util.WeightedSkills(
+                List.of("sql", "spring boot", "css", "html", "java script", "react", "java"),
+                java.util.Map.of("sql", 50.0, "springboot", 12.0, "css", 10.0, "html", 10.0,
+                        "javascript", 10.0, "react", 7.0, "java", 1.0));
+        int max = 53;
+        List<VoiceConversationEntry> history = new ArrayList<>();
+        java.util.Map<String, Integer> asked = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < max; i++) {
+            var next = plan.expectedNext(history, weighted, max);
+            if (next == null || next.skill() == null) break;
+            rated(history, next.skill(), next.level(), 7);
+            asked.merge(next.skill(), 1, Integer::sum);
+        }
+        System.out.println("DISTRIBUTION " + asked);
+        assertTrue(asked.get("sql") >= 20, "sql should take the largest share: " + asked);
+        assertTrue(asked.get("sql") > asked.get("css"), asked.toString());
+        assertTrue(asked.get("java") <= 4, asked.toString());
+        assertTrue(asked.get("css") >= asked.get("react"), asked.toString());
+    }
+
+    private static void followUp(List<VoiceConversationEntry> history, String level) {
+        history.add(VoiceConversationEntry.builder().role(ConversationRole.INTERVIEWER).level(level)
+                .turnKind(com.rightpath.enums.TurnKind.FOLLOW_UP).content("and why?").build());
+        history.add(VoiceConversationEntry.builder().role(ConversationRole.CANDIDATE).content("a").answerScore(7).build());
+    }
+
+    private static com.rightpath.util.WeightedSkills jobWeights() {
+        return new com.rightpath.util.WeightedSkills(
+                List.of("sql", "spring boot", "css", "html", "java script", "react", "java"),
+                java.util.Map.of("sql", 50.0, "springboot", 12.0, "css", 10.0, "html", 10.0,
+                        "javascript", 10.0, "react", 7.0, "java", 1.0));
+    }
+
+    @Test
+    void l2WithFollowUpsStillSpendsTheLimitInProportionToTheWeightsAndReachesEverySkill() {
+        org.springframework.test.util.ReflectionTestUtils.setField(plan, "topLevel", "INTERMEDIATE");
+        plan.setCodingSkills("cobol");
+        var weighted = jobWeights();
+        int max = 53;
+        List<VoiceConversationEntry> history = new ArrayList<>();
+        java.util.Map<String, Integer> asked = new java.util.LinkedHashMap<>();
+        int turns = 0;
+        while (turns < max) {
+            var next = plan.expectedNext(history, weighted, max);
+            if (next == null || next.skill() == null) break;
+            rated(history, next.skill(), next.level(), 7);
+            asked.merge(next.skill(), 1, Integer::sum);
+            turns++;
+            if (turns % 4 == 0 && turns < max) { // every fourth question draws a follow-up, which spends the limit too
+                followUp(history, next.level());
+                asked.merge(next.skill(), 1, Integer::sum);
+                turns++;
+            }
+        }
+        System.out.println("L2 WITH FOLLOW-UPS " + asked);
+        assertEquals(7, asked.size(), "every skill must be reached: " + asked);
+        assertTrue(asked.get("sql") >= 18, asked.toString());
+        assertTrue(asked.get("sql") > asked.get("spring boot") && asked.get("spring boot") >= asked.get("react"), asked.toString());
+        assertTrue(asked.get("java") <= 4, asked.toString());
+    }
+
+    @Test
+    void l3SpendsItsQuestionsInProportionToTheWeightsEvenWithFollowUps() {
+        plan.setCodingSkills("cobol");
+        var weighted = jobWeights();
+        int max = 53;
+        List<VoiceConversationEntry> history = new ArrayList<>();
+        java.util.Map<String, Integer> asked = new java.util.LinkedHashMap<>();
+        int turns = 0;
+        while (turns < max) {
+            var next = plan.expectedNextAdvanced(history, weighted, max);
+            if (next == null) break;
+            rated(history, next.skill(), next.level(), 7);
+            asked.merge(next.skill(), 1, Integer::sum);
+            turns++;
+            if (turns % 4 == 0 && turns < max) {
+                followUp(history, next.level());
+                asked.merge(next.skill(), 1, Integer::sum);
+                turns++;
+            }
+        }
+        System.out.println("L3 " + asked);
+        assertEquals(7, asked.size(), "every skill must be reached: " + asked);
+        assertTrue(asked.get("sql") >= 18, asked.toString());
+        assertTrue(asked.get("sql") > asked.get("css"), asked.toString());
+        assertTrue(asked.get("java") <= 4, asked.toString());
     }
 
     @Test

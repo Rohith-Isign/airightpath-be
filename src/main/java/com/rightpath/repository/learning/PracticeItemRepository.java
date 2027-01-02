@@ -21,5 +21,7 @@ public interface PracticeItemRepository extends JpaRepository<PracticeItem, Long
     List<PracticeItem> findByCandidateEmailIgnoreCaseAndSubjectKeyAndTopicKeyOrderByPositionAsc(String candidateEmail,
             String subjectKey, String topicKey);
 
+    List<PracticeItem> findTop200ByKindAndSubjectKeyOrderByIdDesc(String kind, String subjectKey);
+
     long countByCandidateEmailIgnoreCaseAndCreatedAtAfter(String candidateEmail, LocalDateTime after);
 }

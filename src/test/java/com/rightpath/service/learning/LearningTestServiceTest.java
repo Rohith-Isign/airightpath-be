@@ -84,6 +84,15 @@ class LearningTestServiceTest {
     }
 
     @Test
+    void finalTestNeedsTheMcqPassMarkAndHalfTheCodingProblems() {
+        org.junit.jupiter.api.Assertions.assertTrue(LearningTestService.finalPassed(80, 1, 2));
+        org.junit.jupiter.api.Assertions.assertFalse(LearningTestService.finalPassed(80, 0, 2));
+        org.junit.jupiter.api.Assertions.assertFalse(LearningTestService.finalPassed(60, 2, 2));
+        org.junit.jupiter.api.Assertions.assertTrue(LearningTestService.finalPassed(70, 0, 0));
+        org.junit.jupiter.api.Assertions.assertEquals(1, LearningTestService.codingToPass(1));
+    }
+
+    @Test
     void brokenAndDuplicateQuestionsAreDroppedAndTheAnswerSurvivesTheShuffle() throws Exception {
         LearningTestService service = new LearningTestService(null, null, mock(LearningTopicTestRepository.class),
                 new LearningAi(mock(OpenAiService.class)), null);

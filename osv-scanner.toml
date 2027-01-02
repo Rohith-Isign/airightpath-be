@@ -1,0 +1,77 @@
+# Known vulnerabilities accepted for now, so that any NEW one fails the security scan
+# (and with it the production deploy). Reviewed 2026-12-29.
+#
+# Every entry is fixed only in Spring Framework 7 / Spring Boot 4 / Reactor 3.8, which
+# Spring Boot 3.5 cannot use, except jjwt, which has no fixed release at all.
+# Each one expires on effectiveUntil: after that date the scan fails again until it is
+# fixed (Spring Boot 4 upgrade) or re-reviewed. Do not just push the date forward.
+
+[[IgnoredVulns]]
+id = "GHSA-53cv-4frm-9p27"
+effectiveUntil = 2027-03-31
+reason = "spring-web: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-549f-4rpc-3rw9"
+effectiveUntil = 2027-03-31
+reason = "spring-web: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-96vf-qc2m-7q49"
+effectiveUntil = 2027-03-31
+reason = "spring-beans: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-9qf2-26p9-2q2q"
+effectiveUntil = 2027-03-31
+reason = "spring-webflux: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-cqhh-73qg-8434"
+effectiveUntil = 2027-03-31
+reason = "spring-webmvc: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-j9f9-w8pj-32f8"
+effectiveUntil = 2027-03-31
+reason = "spring-webflux/webmvc: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-pc63-qcmh-9cmg"
+effectiveUntil = 2027-03-31
+reason = "spring-webmvc: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-vw3r-pj6g-mjg8"
+effectiveUntil = 2027-03-31
+reason = "spring-webflux: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-jvvm-h938-83p5"
+effectiveUntil = 2027-03-31
+reason = "spring-security-web: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-vj7f-9q44-g5xv"
+effectiveUntil = 2027-03-31
+reason = "spring-security-core/web: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-5jp2-w3vg-5w3x"
+effectiveUntil = 2027-03-31
+reason = "reactor-core: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-p9xf-3946-vr35"
+effectiveUntil = 2027-03-31
+reason = "reactor-core: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-qrf8-rpgm-gx6r"
+effectiveUntil = 2027-03-31
+reason = "spring-boot-autoconfigure: fixed only in the Spring Boot 4 line; upgrade planned"
+
+[[IgnoredVulns]]
+id = "GHSA-j78m-9g88-c867"
+effectiveUntil = 2027-03-31
+reason = "No fixed jjwt release exists; tracked for replacement or upgrade"
